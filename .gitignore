@@ -1,0 +1,39 @@
+# Environment & Secrets (NEVER commit real API keys)
+.env
+.env.*
+!.env.example
+
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# Virtual environments
+venv/
+.venv/
+env/
+ENV/
+
+# Temporary files & logs
+*.log
+*.tmp
+*.bak
+*.swp
+.DS_Store
+Thumbs.db
+
+# Temporary uploads & local classroom capture media
+temp_upload/
+model1_classroom_studio/temp_upload/
+model1_classroom_studio/recorded_lecture/
+
+# Ephemeral synthesized audio/PDF artifacts
+model2_ivr_studyline/temp_call_audio.mp3
+model2_ivr_studyline/simulated_phone_audio.mp3
+model2_ivr_studyline/dialpad1_explanation.mp3
+model2_ivr_studyline/dialpad2_diagrams.mp3
+model2_ivr_studyline/dialpad3_summary.mp3
+model1_classroom_studio/generated_lesson/accessible_tutor_lesson.mp3
+model1_classroom_studio/generated_lesson/accessible_study_notes.pdf
