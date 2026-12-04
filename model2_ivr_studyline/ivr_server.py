@@ -43,7 +43,7 @@ try:
 except Exception:
     pass
 
-from shared.gemini_client import analyze_multimodal_lecture, get_api_key
+from shared.gemini_client import analyze_multimodal_lecture, get_api_key, clean_audio_mime
 from shared.spatial_descriptor import get_multimodal_analysis_prompt
 from shared.edge_tts_engine import synthesize_speech, DEFAULT_VOICE
 
@@ -289,7 +289,7 @@ def upload_lecture():
     """
     lesson_title = (request.form.get("lesson_title") or "").strip()
     notes_text = (request.form.get("notes_text") or "").strip()
-    model_name = (request.form.get("model_name") or "gemini-3.5-flash-lite").strip()
+    model_name = (request.form.get("model_name") or "gemini-2.5-flash").strip()
 
     # Support both multi-image live studio ('images') and single-file manual upload ('image')
     image_files = [f for f in request.files.getlist("images") if f and f.filename]
@@ -334,10 +334,12 @@ def upload_lecture():
                 img_f.save(img_path)
                 image_paths.append(img_path)
 
+            resolved_audio_mime = None
             if has_audio:
                 safe_aud = secure_filename(audio_file.filename) or "lecture.webm"
                 audio_path = os.path.join(tmpdir, safe_aud)
                 audio_file.save(audio_path)
+                resolved_audio_mime = clean_audio_mime(audio_path, audio_file.content_type)
 
             lesson_data = analyze_multimodal_lecture(
                 image_paths=image_paths,
@@ -345,6 +347,7 @@ def upload_lecture():
                 prompt=prompt,
                 api_key=api_key,
                 model_name=model_name,
+                audio_mime=resolved_audio_mime,
             )
 
         # Atomic write so live IVR readers always load valid JSON

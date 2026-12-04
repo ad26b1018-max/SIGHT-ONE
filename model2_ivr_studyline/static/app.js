@@ -398,11 +398,13 @@
 
       const audioOnlyStream = new MediaStream(audioTracks);
       const chosen = getSupportedAudioMime();
-      audioMime = chosen.mime || "audio/webm";
+      // Keep codec for MediaRecorder, but strip ';codecs=...' for clean Gemini upload MIME
+      const recorderMime = chosen.mime || "";
+      audioMime = (recorderMime || "audio/webm").split(";")[0].trim();
       audioExt = chosen.ext;
 
-      audioRecorder = chosen.mime
-        ? new MediaRecorder(audioOnlyStream, { mimeType: chosen.mime })
+      audioRecorder = recorderMime
+        ? new MediaRecorder(audioOnlyStream, { mimeType: recorderMime })
         : new MediaRecorder(audioOnlyStream);
 
       audioRecorder.ondataavailable = (ev) => {
@@ -441,12 +443,13 @@
 
     const formData = new FormData();
     const titleHint = document.getElementById("lessonTitleInput")?.value?.trim();
-    const modelChoice = document.getElementById("modelSelectInput")?.value || "gemini-3.5-flash-lite";
+    const modelChoice = document.getElementById("modelSelectInput")?.value || "gemini-2.5-flash";
     if (titleHint) formData.append("lesson_title", titleHint);
     formData.append("model_name", modelChoice);
 
     if (audioBlob && audioBlob.size > 0) {
-      formData.append("audio", new File([audioBlob], `live_lecture.${extName}`, { type: mimeType }));
+      const cleanMime = (mimeType || "audio/webm").split(";")[0].trim();
+      formData.append("audio", new File([audioBlob], `live_lecture.${extName}`, { type: cleanMime }));
     }
     snapsArray.forEach((snap, idx) => {
       formData.append("images", snap.blob, `board_snap_${String(idx + 1).padStart(3, "0")}.jpg`);

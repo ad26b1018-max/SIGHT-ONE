@@ -32,7 +32,7 @@ def process_classroom_lecture(
     tts_voice: str = DEFAULT_VOICE,
     tts_rate: str = "+0%",
     enable_audio_cues: bool = True,
-    model_name: str = "gemini-3.5-flash-lite",
+    model_name: str = "gemini-2.5-flash",
     deploy_to_ivr: bool = False,
     fallback_models: Optional[List[str]] = None,
     status_callback: Optional[Callable[[str], None]] = None
