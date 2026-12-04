@@ -15,11 +15,23 @@ import os
 import sys
 import json
 import re
+import time
+import tempfile
 from typing import List
 from xml.sax.saxutils import escape
-from flask import Flask, request, Response, jsonify
+from flask import (
+    Flask,
+    request,
+    Response,
+    jsonify,
+    render_template,
+    send_file,
+    send_from_directory,
+)
+from werkzeug.utils import secure_filename
 
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+IVR_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
     sys.path.append(BASE_DIR)
 
@@ -31,14 +43,30 @@ try:
 except Exception:
     pass
 
+from shared.gemini_client import analyze_multimodal_lecture, get_api_key
+from shared.spatial_descriptor import get_multimodal_analysis_prompt
+from shared.edge_tts_engine import synthesize_speech, DEFAULT_VOICE
+
 # Read API key safely from environment variables (never hardcoded)
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 
-app = Flask(__name__)
+app = Flask(
+    __name__,
+    template_folder=os.path.join(IVR_DIR, "templates"),
+    static_folder=os.path.join(IVR_DIR, "static"),
+)
+app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024  # 100 MB max upload
 
 # Default lesson data path
-LESSON_DATA_PATH = os.path.join(os.path.dirname(__file__), "lesson_data.json")
-SAMPLE_DATA_PATH = os.path.join(os.path.dirname(__file__), "sample_data", "sample_lesson_data.json")
+LESSON_DATA_PATH = os.path.join(IVR_DIR, "lesson_data.json")
+SAMPLE_DATA_PATH = os.path.join(IVR_DIR, "sample_data", "sample_lesson_data.json")
+STATIC_DIR = os.path.join(IVR_DIR, "static")
+
+AUDIO_KEY_FILES = {
+    "1": "dialpad1_explanation.mp3",
+    "2": "dialpad2_diagrams.mp3",
+    "3": "dialpad3_summary.mp3",
+}
 
 def sanitize_twiml(text: str) -> str:
     """Sanitize text to guarantee 100% valid XML and prevent Twilio call termination."""
@@ -183,31 +211,180 @@ def make_twiml_response(xml_content: str) -> Response:
         mimetype="application/xml"
     )
 
+def _synthesize_all_ivr_audio(lesson: dict):
+    """Synthesize MP3 audio files for Dialpad 1, 2, and 3."""
+    formatters = {
+        "1": format_dialpad1_explanation(lesson, include_nav_footer=False),
+        "2": format_dialpad2_visuals(lesson, include_nav_footer=False),
+        "3": format_dialpad3_summary(lesson, include_nav_footer=False),
+    }
+    for key_id, filename in AUDIO_KEY_FILES.items():
+        out_path = os.path.join(IVR_DIR, filename)
+        try:
+            synthesize_speech(formatters[key_id], out_path, voice=DEFAULT_VOICE, rate="+15%")
+        except Exception as tts_err:
+            print(f"[IVR TTS Warning] Failed generating {filename}: {tts_err}")
+
+def _build_display_texts(lesson: dict):
+    """Build clean human-readable display strings for the Student View."""
+    summary_short = (lesson.get("two_sentence_summary") or "").strip()
+    summary_3_5 = (lesson.get("lecture_summary_3_to_5_min") or "").strip()
+    if summary_3_5 and summary_3_5 != summary_short:
+        summary_display = f"{summary_short}\n\n{summary_3_5}" if summary_short else summary_3_5
+    else:
+        summary_display = summary_3_5 or summary_short or "No summary available yet."
+
+    full_parts = [(lesson.get("complete_audio_tutor_script") or summary_display).strip()]
+    formulas = lesson.get("formulas_and_definitions") or []
+    if formulas:
+        full_parts.append("\n\n--- Key Formulas & Definitions ---")
+        for idx, f_item in enumerate(formulas, 1):
+            concept = f_item.get("concept_name", f"Formula {idx}")
+            spoken = f_item.get("spoken_accessible_form") or f_item.get("written_notation") or ""
+            line = f"\n{idx}. {concept}: {spoken}"
+            vars_list = f_item.get("variable_breakdown") or []
+            if vars_list:
+                line += f"\n   Where: {'; '.join(vars_list)}"
+            full_parts.append(line)
+    full_display = "".join(full_parts)
+    return summary_display, full_display
+
 @app.route("/", methods=["GET"])
 def index():
+    """Mobile-friendly PWA Dashboard with Teacher Upload and Student View."""
     lesson = load_current_lesson()
-    return f"""
-    <html>
-    <head><title>Sight One IVR Study Line</title></head>
-    <body style="font-family: sans-serif; padding: 2rem; background: #0b192c; color: white;">
-        <h1>📞 Sight One IVR Study Line Server Active</h1>
-        <p><strong>Current Active Lesson:</strong> {escape(str(lesson.get('lesson_title', '')))}</p>
-        <p><strong>Short Summary:</strong> {escape(str(lesson.get('two_sentence_summary', '')))}</p>
-        <hr/>
-        <h3>Twilio Webhook URL:</h3>
-        <code>http://your-ngrok-domain.ngrok-free.app/voice</code>
-        <h3>Exotel Webhook URL:</h3>
-        <code>http://your-ngrok-domain.ngrok-free.app/exotel</code>
-        <h3>DTMF Keypad Navigation Tree:</h3>
-        <ul>
-            <li><strong>Press 1:</strong> Complete Uncapped Classroom Explanation (Blind-Accessible Teacher Walkthrough, No Time Limit)</li>
-            <li><strong>Press 2:</strong> Important Shapes, Diagrams, Graphs &amp; Whiteboard Images (Spatial Clock-Face Walkthrough)</li>
-            <li><strong>Press 3:</strong> Short Lecture Summary (3 to 5 Minutes)</li>
-            <li><strong>Press 9:</strong> Send Study Notes Link via SMS</li>
-        </ul>
-    </body>
-    </html>
+    summary_display, full_display = _build_display_texts(lesson)
+    version = int(os.path.getmtime(LESSON_DATA_PATH)) if os.path.exists(LESSON_DATA_PATH) else int(time.time())
+    return render_template(
+        "index.html",
+        lesson=lesson,
+        summary_display=summary_display,
+        full_display=full_display,
+        version=version,
+    )
+
+@app.route("/manifest.json", methods=["GET"])
+def pwa_manifest():
+    """Serve the Web App Manifest for PWA installation."""
+    return send_from_directory(STATIC_DIR, "manifest.json", mimetype="application/manifest+json")
+
+@app.route("/sw.js", methods=["GET"])
+def pwa_service_worker():
+    """Serve the Service Worker at root scope '/'."""
+    response = send_from_directory(STATIC_DIR, "sw.js", mimetype="application/javascript")
+    response.headers["Service-Worker-Allowed"] = "/"
+    response.headers["Cache-Control"] = "no-cache"
+    return response
+
+@app.route("/api/lesson", methods=["GET"])
+def api_get_lesson():
+    """Return the active lesson JSON."""
+    return jsonify(load_current_lesson()), 200
+
+@app.route("/upload", methods=["POST"])
+def upload_lecture():
     """
+    Process teacher-uploaded board photo, lecture audio, or pasted notes via Gemini,
+    update lesson_data.json and IVR MP3 audio files so Student View and Exotel Keys 1/2/3 update live.
+    """
+    lesson_title = (request.form.get("lesson_title") or "").strip()
+    notes_text = (request.form.get("notes_text") or "").strip()
+    model_name = (request.form.get("model_name") or "gemini-3.5-flash-lite").strip()
+
+    image_file = request.files.get("image")
+    audio_file = request.files.get("audio")
+    has_image = bool(image_file and image_file.filename)
+    has_audio = bool(audio_file and audio_file.filename)
+
+    if not has_image and not has_audio and not notes_text:
+        return jsonify({
+            "success": False,
+            "error": "Please provide at least a board image, an audio file, or pasted lecture notes."
+        }), 400
+
+    api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or get_api_key()
+    if not api_key:
+        return jsonify({
+            "success": False,
+            "error": "Missing GEMINI_API_KEY environment variable on the server."
+        }), 500
+
+    prompt = get_multimodal_analysis_prompt()
+    extra_sections: List[str] = []
+    if lesson_title:
+        extra_sections.append(f"Teacher-provided topic/title: {lesson_title}")
+    if notes_text:
+        extra_sections.append(f"Teacher-provided lecture notes / transcript:\n{notes_text}")
+    if extra_sections:
+        prompt = f"{prompt}\n\n### ADDITIONAL TEACHER INPUT:\n" + "\n\n".join(extra_sections)
+
+    try:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            image_paths: List[str] = []
+            audio_path = None
+
+            if has_image:
+                safe_img = secure_filename(image_file.filename) or "board.jpg"
+                img_path = os.path.join(tmpdir, safe_img)
+                image_file.save(img_path)
+                image_paths.append(img_path)
+
+            if has_audio:
+                safe_aud = secure_filename(audio_file.filename) or "lecture.mp3"
+                audio_path = os.path.join(tmpdir, safe_aud)
+                audio_file.save(audio_path)
+
+            lesson_data = analyze_multimodal_lecture(
+                image_paths=image_paths,
+                audio_path=audio_path,
+                prompt=prompt,
+                api_key=api_key,
+                model_name=model_name,
+            )
+
+        # Atomic write so live IVR readers always load valid JSON
+        tmp_json_path = f"{LESSON_DATA_PATH}.tmp"
+        with open(tmp_json_path, "w", encoding="utf-8") as f:
+            json.dump(lesson_data, f, indent=2, ensure_ascii=False)
+        os.replace(tmp_json_path, LESSON_DATA_PATH)
+
+        # Regenerate Dialpad 1, 2, 3 audio files
+        _synthesize_all_ivr_audio(lesson_data)
+
+        return jsonify({
+            "success": True,
+            "lesson_data": lesson_data,
+            "version": int(time.time()),
+        }), 200
+    except Exception as e:
+        print(f"[Upload Error] {e}")
+        return jsonify({
+            "success": False,
+            "error": str(e),
+        }), 500
+
+@app.route("/audio/<key_id>", methods=["GET"])
+def serve_dialpad_audio(key_id: str):
+    """Serve synthesized MP3 audio for Student View Key 1, 2, or 3 (synthesizing on-demand if missing)."""
+    filename = AUDIO_KEY_FILES.get(str(key_id))
+    if not filename:
+        return jsonify({"error": "Invalid audio key. Use 1, 2, or 3."}), 404
+
+    audio_path = os.path.join(IVR_DIR, filename)
+    if not os.path.exists(audio_path) or os.path.getsize(audio_path) == 0:
+        lesson = load_current_lesson()
+        text_map = {
+            "1": format_dialpad1_explanation(lesson, include_nav_footer=False),
+            "2": format_dialpad2_visuals(lesson, include_nav_footer=False),
+            "3": format_dialpad3_summary(lesson, include_nav_footer=False),
+        }
+        ok = synthesize_speech(text_map[str(key_id)], audio_path, voice=DEFAULT_VOICE, rate="+15%")
+        if not ok or not os.path.exists(audio_path):
+            return jsonify({"error": "Audio synthesis is temporarily unavailable."}), 503
+
+    response = send_file(audio_path, mimetype="audio/mpeg", as_attachment=False)
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    return response
 
 @app.route("/voice", methods=["GET", "POST"])
 def voice():

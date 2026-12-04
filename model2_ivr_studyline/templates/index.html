@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Sight One — Accessible Classroom &amp; IVR Studio</title>
+
+  <!-- PWA Metadata -->
+  <link rel="manifest" href="/manifest.json" />
+  <meta name="theme-color" content="#0B192C" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Sight One" />
+  <link rel="apple-touch-icon" href="/static/icons/icon-192.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <img src="/static/icons/icon-192.png" alt="Sight One App Icon" />
+        <div>
+          <h1 class="brand-title">Sight One Studio &amp; Study Line</h1>
+          <p class="brand-sub">Accessible AI Lectures • Student Audio Player • Live 2G Exotel/Twilio IVR</p>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <span class="pill-live">🟢 IVR Server Live</span>
+        <button id="installAppBtn" class="btn btn-install hidden" type="button">📲 Install Sight One</button>
+        <button id="contrastToggleBtn" class="btn btn-secondary" type="button">♿ High Contrast</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- iOS Install Banner (Shown only on iOS Safari outside standalone mode) -->
+    <div id="iosInstallHint" class="alert alert-info hidden" style="margin-bottom: 16px;">
+      📱 <strong>Install Sight One on iPhone/iPad:</strong> Tap the <strong>Share</strong> icon in Safari and choose <strong>Add to Home Screen</strong>.
+    </div>
+
+    <!-- Mobile View Toggle -->
+    <nav class="mobile-switcher" aria-label="Dashboard sections">
+      <button id="navTeacherBtn" class="btn btn-secondary active" type="button">👩‍🏫 Teacher Upload</button>
+      <button id="navStudentBtn" class="btn btn-secondary" type="button">🎧 Student View</button>
+    </nav>
+
+    <div class="dashboard-grid">
+      <!-- ================================================================ -->
+      <!-- SECTION 1: TEACHER UPLOAD                                        -->
+      <!-- ================================================================ -->
+      <section id="teacherSection" class="card" aria-labelledby="teacherHeading">
+        <h2 id="teacherHeading" class="card-title">👩‍🏫 Teacher Upload Studio</h2>
+        <p class="card-desc">
+          Upload a blackboard photo, lecture audio recording, or paste class notes from your phone or laptop.
+          Gemini generates the full blind-accessible explanation, visual diagram guide, and 3–5 min summary and updates Exotel Keys 1, 2, 3 immediately.
+        </p>
+
+        <form id="teacherUploadForm" enctype="multipart/form-data">
+          <div class="form-group">
+            <label for="lessonTitleInput">📖 Lecture Topic / Title (Optional)</label>
+            <input id="lessonTitleInput" name="lesson_title" type="text" placeholder="e.g., Newton's Laws of Motion / Wave Optics" />
+          </div>
+
+          <div class="form-group">
+            <label for="boardImageInput">📷 Whiteboard / Blackboard Photo (Optional)</label>
+            <input id="boardImageInput" name="image" type="file" accept="image/*" />
+            <img id="boardImagePreview" class="image-preview hidden" alt="Selected board snapshot preview" />
+          </div>
+
+          <div class="form-group">
+            <label for="lectureAudioInput">🎙️ Lecture Audio Recording (Optional — MP3, WAV, M4A, OGG)</label>
+            <input id="lectureAudioInput" name="audio" type="file" accept="audio/*" />
+          </div>
+
+          <div class="form-group">
+            <label for="notesTextInput">📝 Or Paste Lecture Notes / Transcript (Optional)</label>
+            <textarea id="notesTextInput" name="notes_text" placeholder="Paste your class notes, formulas, or spoken transcript here..."></textarea>
+          </div>
+
+          <div class="form-group">
+            <label for="modelSelectInput">🤖 Gemini Model</label>
+            <select id="modelSelectInput" name="model_name">
+              <option value="gemini-3.5-flash-lite" selected>Gemini 3.5 Flash Lite (Auto 503 Retry &amp; Fallback)</option>
+              <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
+              <option value="gemini-2.5-flash-lite">Gemini 2.5 Flash Lite</option>
+              <option value="gemini-2.0-flash">Gemini 2.0 Flash</option>
+            </select>
+          </div>
+
+          <button id="uploadSubmitBtn" class="btn btn-primary" type="submit">
+            🚀 Process &amp; Publish Live to Server
+          </button>
+
+          <div id="uploadStatusAlert" class="alert hidden" role="status" aria-live="polite"></div>
+        </form>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- SECTION 2: STUDENT VIEW                                          -->
+      <!-- ================================================================ -->
+      <section id="studentSection" class="card mobile-hidden" aria-labelledby="studentHeading">
+        <div class="lesson-header">
+          <div>
+            <h2 id="studentHeading" class="card-title">🎧 Student Study View</h2>
+            <h3 id="studentLessonTitle" class="lesson-title">{{ lesson.get('lesson_title', 'Classroom Lecture') }}</h3>
+          </div>
+          <span id="studentSubjectBadge" class="badge">{{ lesson.get('subject_area', 'General') }}</span>
+        </div>
+
+        <div class="speed-row" role="group" aria-label="Audio playback speed">
+          <span style="font-weight: 700; font-size: 0.9rem;">⚡ Speed:</span>
+          <button class="speed-chip active" type="button" data-rate="1.0">1.0x</button>
+          <button class="speed-chip" type="button" data-rate="1.25">1.25x</button>
+          <button class="speed-chip" type="button" data-rate="1.5">1.5x</button>
+          <button class="speed-chip" type="button" data-rate="1.75">1.75x</button>
+          <button class="speed-chip" type="button" data-rate="2.0">2.0x</button>
+          <button id="stopSpeechBtn" class="btn btn-secondary" type="button" style="min-height: 36px; padding: 6px 12px; font-size: 0.85rem;">⏹ Stop Audio</button>
+        </div>
+
+        <!-- Tabs matching Dialpad Keys 1, 2, 3 -->
+        <div class="tabs" role="tablist">
+          <button class="tab-btn active" type="button" role="tab" aria-selected="true" data-tab="3">⭐ Key 3: Short Summary</button>
+          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="1">📖 Key 1: Full Explanation</button>
+          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="2">🧭 Key 2: Image &amp; Diagrams</button>
+        </div>
+
+        <!-- Panel 3: Summary -->
+        <div id="panel-3" class="tab-panel active" role="tabpanel">
+          <div class="audio-box">
+            <div class="audio-box-header">
+              <strong>🔊 Short Lecture Summary Audio (Key 3)</strong>
+              <button class="btn btn-secondary" type="button" data-speak-target="key3Content" style="min-height: 36px; padding: 6px 12px; font-size: 0.85rem;">🗣️ Read Aloud</button>
+            </div>
+            <audio id="audioPlayer3" controls preload="none" src="/audio/3?v={{ version }}"></audio>
+          </div>
+          <div id="key3Content" class="content-box">{{ summary_display }}</div>
+        </div>
+
+        <!-- Panel 1: Full Explanation -->
+        <div id="panel-1" class="tab-panel" role="tabpanel">
+          <div class="audio-box">
+            <div class="audio-box-header">
+              <strong>🔊 Complete Class Explanation Audio (Key 1 — Uncapped)</strong>
+              <button class="btn btn-secondary" type="button" data-speak-target="key1Content" style="min-height: 36px; padding: 6px 12px; font-size: 0.85rem;">🗣️ Read Aloud</button>
+            </div>
+            <audio id="audioPlayer1" controls preload="none" src="/audio/1?v={{ version }}"></audio>
+          </div>
+          <div id="key1Content" class="content-box">{{ full_display }}</div>
+        </div>
+
+        <!-- Panel 2: Important Image & Diagram Explanations -->
+        <div id="panel-2" class="tab-panel" role="tabpanel">
+          <div class="audio-box">
+            <div class="audio-box-header">
+              <strong>🔊 Shapes, Diagrams, Graphs &amp; Images Audio (Key 2)</strong>
+              <button class="btn btn-secondary" type="button" data-speak-target="key2Content" style="min-height: 36px; padding: 6px 12px; font-size: 0.85rem;">🗣️ Read Aloud</button>
+            </div>
+            <audio id="audioPlayer2" controls preload="none" src="/audio/2?v={{ version }}"></audio>
+          </div>
+          <div id="key2Content">
+            {% set diagrams = lesson.get('spatial_diagrams', []) %}
+            {% if diagrams %}
+              {% for d in diagrams %}
+                <div class="diagram-item">
+                  <h4>{{ d.get('figure_type', 'Figure') }} {{ loop.index }}: {{ d.get('diagram_name', 'Visual Item') }}</h4>
+                  <p><strong>Overall Layout:</strong> {{ d.get('spatial_overview', '') }}</p>
+                  {% if d.get('clock_step_by_step') %}
+                    <ul>
+                      {% for step in d.get('clock_step_by_step', []) %}
+                        <li>{{ step }}</li>
+                      {% endfor %}
+                    </ul>
+                  {% endif %}
+                  <p><strong>Tactile Tracing Guide:</strong> {{ d.get('tactile_mental_walkthrough', '') }}</p>
+                </div>
+              {% endfor %}
+            {% else %}
+              <div class="content-box">No whiteboard shapes, diagrams, graphs, or images were extracted for this lecture.</div>
+            {% endif %}
+          </div>
+        </div>
+
+        <div class="ivr-footer">
+          <strong>📞 Live 2G Phone IVR Endpoints Ready:</strong><br/>
+          Exotel: <code>/exotel?digits=1</code> (Full), <code>/exotel?digits=2</code> (Images/Diagrams), <code>/exotel?digits=3</code> (Summary)<br/>
+          Twilio Webhook: <code>/voice</code> (POST)
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

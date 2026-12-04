@@ -241,7 +241,17 @@ def _call_with_genai_sdk(api_key: str, model_name: str, image_paths: List[str], 
             with open(audio_path, "rb") as f:
                 audio_bytes = f.read()
                 ext = os.path.splitext(audio_path)[1].lower()
-                mime = "audio/wav" if ext == ".wav" else ("audio/mp4" if ext == ".m4a" else "audio/mp3")
+                mime_map = {
+                    ".wav": "audio/wav",
+                    ".mp3": "audio/mp3",
+                    ".m4a": "audio/mp4",
+                    ".aac": "audio/aac",
+                    ".ogg": "audio/ogg",
+                    ".opus": "audio/ogg",
+                    ".webm": "audio/webm",
+                    ".flac": "audio/flac",
+                }
+                mime = mime_map.get(ext, "audio/mp3")
                 contents.append(types.Part.from_bytes(data=audio_bytes, mime_type=mime))
 
     config_kwargs: Dict[str, Any] = {
