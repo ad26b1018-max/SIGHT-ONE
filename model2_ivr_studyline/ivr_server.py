@@ -291,15 +291,20 @@ def upload_lecture():
     notes_text = (request.form.get("notes_text") or "").strip()
     model_name = (request.form.get("model_name") or "gemini-3.5-flash-lite").strip()
 
-    image_file = request.files.get("image")
+    # Support both multi-image live studio ('images') and single-file manual upload ('image')
+    image_files = [f for f in request.files.getlist("images") if f and f.filename]
+    single_image = request.files.get("image")
+    if single_image and single_image.filename:
+        image_files.append(single_image)
+
     audio_file = request.files.get("audio")
-    has_image = bool(image_file and image_file.filename)
+    has_images = len(image_files) > 0
     has_audio = bool(audio_file and audio_file.filename)
 
-    if not has_image and not has_audio and not notes_text:
+    if not has_images and not has_audio and not notes_text:
         return jsonify({
             "success": False,
-            "error": "Please provide at least a board image, an audio file, or pasted lecture notes."
+            "error": "Please provide at least a board image, an audio recording, or pasted lecture notes."
         }), 400
 
     api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or get_api_key()
@@ -323,14 +328,14 @@ def upload_lecture():
             image_paths: List[str] = []
             audio_path = None
 
-            if has_image:
-                safe_img = secure_filename(image_file.filename) or "board.jpg"
-                img_path = os.path.join(tmpdir, safe_img)
-                image_file.save(img_path)
+            for idx, img_f in enumerate(image_files, 1):
+                safe_img = secure_filename(img_f.filename) or f"board_{idx:03d}.jpg"
+                img_path = os.path.join(tmpdir, f"{idx:03d}_{safe_img}")
+                img_f.save(img_path)
                 image_paths.append(img_path)
 
             if has_audio:
-                safe_aud = secure_filename(audio_file.filename) or "lecture.mp3"
+                safe_aud = secure_filename(audio_file.filename) or "lecture.webm"
                 audio_path = os.path.join(tmpdir, safe_aud)
                 audio_file.save(audio_path)
 

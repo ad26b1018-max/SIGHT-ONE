@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>Sight One — Accessible Classroom &amp; IVR Studio</title>
+  <title>Sight One — Accessible Live Studio &amp; IVR Study Line</title>
 
   <!-- PWA Metadata -->
   <link rel="manifest" href="/manifest.json" />
@@ -21,8 +21,8 @@
       <div class="brand">
         <img src="/static/icons/icon-192.png" alt="Sight One App Icon" />
         <div>
-          <h1 class="brand-title">Sight One Studio &amp; Study Line</h1>
-          <p class="brand-sub">Accessible AI Lectures • Student Audio Player • Live 2G Exotel/Twilio IVR</p>
+          <h1 class="brand-title">Sight One Live Studio &amp; Study Line</h1>
+          <p class="brand-sub">Hands-Free Camera + Mic Capture • Voice Commands • Live Exotel/Twilio IVR</p>
         </div>
       </div>
 
@@ -35,66 +35,157 @@
   </header>
 
   <main class="container">
-    <!-- iOS Install Banner (Shown only on iOS Safari outside standalone mode) -->
-    <div id="iosInstallHint" class="alert alert-info hidden" style="margin-bottom: 16px;">
+    <!-- iOS Install Banner -->
+    <div id="iosInstallHint" class="alert alert-info hidden" style="margin-bottom: 14px;">
       📱 <strong>Install Sight One on iPhone/iPad:</strong> Tap the <strong>Share</strong> icon in Safari and choose <strong>Add to Home Screen</strong>.
     </div>
 
+    <!-- ================================================================ -->
+    <!-- ALWAYS-ON VOICE COMMAND CENTER ("Hey Google" + Direct Commands)   -->
+    <!-- ================================================================ -->
+    <section class="voice-hud" aria-label="Sight One Hands-Free Voice Assistant">
+      <div class="voice-hud-top">
+        <div class="voice-hud-title">
+          <span>🎙️</span>
+          <span>Sight One Hands-Free Voice Commander</span>
+        </div>
+        <div id="voiceStatusBadge" class="voice-badge voice-standby">
+          ⏳ Starting Voice Listener...
+        </div>
+      </div>
+
+      <div id="voiceTranscriptBox" class="voice-transcript" aria-live="polite">
+        👂 Say "Start recording", "Capture board", "Stop recording", "Read summary", or "Listen file"...
+      </div>
+
+      <div class="voice-controls">
+        <button id="toggleVoiceBtn" class="btn btn-voice" type="button">🎤 Voice Active</button>
+        <button id="readCommandsBtn" class="btn btn-secondary" type="button">🗣️ Read Commands Aloud</button>
+        <label class="voice-checkbox">
+          <input id="wakeWordOnlyCheckbox" type="checkbox" />
+          Require "Sight One" Wake Word
+        </label>
+      </div>
+
+      <div class="voice-hints">
+        <span><strong>Start:</strong> <code>"Start recording"</code> / <code>"Start lecture"</code></span>
+        <span><strong>Snap:</strong> <code>"Capture board"</code> / <code>"Take photo"</code></span>
+        <span><strong>Finish &amp; Publish:</strong> <code>"Stop recording"</code> / <code>"Finish lecture"</code></span>
+        <span><strong>Student:</strong> <code>"Listen file"</code> / <code>"Read summary"</code> / <code>"Explain diagram"</code></span>
+      </div>
+    </section>
+
     <!-- Mobile View Toggle -->
     <nav class="mobile-switcher" aria-label="Dashboard sections">
-      <button id="navTeacherBtn" class="btn btn-secondary active" type="button">👩‍🏫 Teacher Upload</button>
+      <button id="navTeacherBtn" class="btn btn-secondary active" type="button">🎥 Live Studio</button>
       <button id="navStudentBtn" class="btn btn-secondary" type="button">🎧 Student View</button>
     </nav>
 
     <div class="dashboard-grid">
       <!-- ================================================================ -->
-      <!-- SECTION 1: TEACHER UPLOAD                                        -->
+      <!-- SECTION 1: LIVE CAMERA + MIC STUDIO (+ COLLAPSIBLE FALLBACK)     -->
       <!-- ================================================================ -->
       <section id="teacherSection" class="card" aria-labelledby="teacherHeading">
-        <h2 id="teacherHeading" class="card-title">👩‍🏫 Teacher Upload Studio</h2>
+        <h2 id="teacherHeading" class="card-title">🎥 Live Camera &amp; Mic Studio</h2>
         <p class="card-desc">
-          Upload a blackboard photo, lecture audio recording, or paste class notes from your phone or laptop.
-          Gemini generates the full blind-accessible explanation, visual diagram guide, and 3–5 min summary and updates Exotel Keys 1, 2, 3 immediately.
+          Point your phone or laptop camera at the board and tap or say <strong>"Start recording"</strong>.
+          Sight One records audio, auto-captures the board every 15s, and publishes directly when you stop.
         </p>
 
-        <form id="teacherUploadForm" enctype="multipart/form-data">
-          <div class="form-group">
-            <label for="lessonTitleInput">📖 Lecture Topic / Title (Optional)</label>
-            <input id="lessonTitleInput" name="lesson_title" type="text" placeholder="e.g., Newton's Laws of Motion / Wave Optics" />
+        <!-- Live Studio Status -->
+        <div id="studioRecBanner" class="rec-banner rec-standby" role="status" aria-live="polite">
+          <span id="studioRecStatusText">⚪ STANDBY — Ready to capture class live</span>
+          <span id="studioRecMetrics" class="rec-metrics">00:00 • 0 Snaps</span>
+        </div>
+
+        <!-- Live Rear Camera Preview -->
+        <div class="camera-stage">
+          <video id="liveCameraVideo" autoplay playsinline muted></video>
+          <div id="cameraPlaceholder" class="camera-placeholder">
+            📷 Camera preview opens automatically when you tap <strong>Preview Camera</strong> or <strong>Start Recording</strong>.
           </div>
+          <canvas id="captureCanvas" width="800" height="600" class="hidden"></canvas>
+        </div>
 
-          <div class="form-group">
-            <label for="boardImageInput">📷 Whiteboard / Blackboard Photo (Optional)</label>
-            <input id="boardImageInput" name="image" type="file" accept="image/*" />
-            <img id="boardImagePreview" class="image-preview hidden" alt="Selected board snapshot preview" />
+        <!-- Auto-Capture & Camera Options -->
+        <div class="studio-options">
+          <label class="inline-check">
+            <input id="autoCaptureToggle" type="checkbox" checked />
+            📷 Auto-Capture Board
+          </label>
+          <select id="autoCaptureInterval" aria-label="Auto-capture interval" style="width: auto; min-width: 130px; padding: 8px 10px;">
+            <option value="10">Every 10s</option>
+            <option value="15" selected>Every 15s</option>
+            <option value="30">Every 30s</option>
+          </select>
+          <button id="flipCameraBtn" class="btn btn-secondary" type="button" style="min-height: 40px; padding: 6px 12px;">🔄 Flip Camera</button>
+          <button id="previewCameraBtn" class="btn btn-secondary" type="button" style="min-height: 40px; padding: 6px 12px;">👁️ Preview Cam</button>
+        </div>
+
+        <!-- Primary Studio Controls -->
+        <div class="studio-btn-row">
+          <button id="startLiveBtn" class="btn btn-start" type="button">▶ Start Recording</button>
+          <button id="snapBoardBtn" class="btn btn-snap" type="button" disabled>📸 Snap Board</button>
+          <button id="stopLiveBtn" class="btn btn-stop" type="button" disabled>■ Stop &amp; Publish</button>
+        </div>
+
+        <!-- Captured Snapshots Strip -->
+        <div id="capturedGallerySection" class="captured-gallery hidden">
+          <div class="captured-header">
+            <strong id="capturedCountLabel">🖼️ Captured Board Snapshots (0)</strong>
+            <button id="clearSnapsBtn" class="btn btn-secondary" type="button" style="min-height: 34px; padding: 4px 10px; font-size: 0.82rem;">🗑️ Clear</button>
           </div>
+          <div id="capturedThumbs" class="thumbs-grid"></div>
+        </div>
 
-          <div class="form-group">
-            <label for="lectureAudioInput">🎙️ Lecture Audio Recording (Optional — MP3, WAV, M4A, OGG)</label>
-            <input id="lectureAudioInput" name="audio" type="file" accept="audio/*" />
-          </div>
+        <!-- Zero-Loss Retry Panel (Shown if upload fails) -->
+        <div id="liveRetryBox" class="alert alert-error hidden">
+          <div><strong>⚠️ Upload paused — your recorded audio &amp; board snapshots are safely preserved!</strong></div>
+          <button id="retryLiveUploadBtn" class="btn btn-primary" type="button" style="margin-top: 10px;">🔄 Retry Upload &amp; Process Now</button>
+        </div>
 
-          <div class="form-group">
-            <label for="notesTextInput">📝 Or Paste Lecture Notes / Transcript (Optional)</label>
-            <textarea id="notesTextInput" name="notes_text" placeholder="Paste your class notes, formulas, or spoken transcript here..."></textarea>
-          </div>
+        <div id="uploadStatusAlert" class="alert hidden" role="status" aria-live="polite"></div>
 
-          <div class="form-group">
-            <label for="modelSelectInput">🤖 Gemini Model</label>
-            <select id="modelSelectInput" name="model_name">
-              <option value="gemini-3.5-flash-lite" selected>Gemini 3.5 Flash Lite (Auto 503 Retry &amp; Fallback)</option>
-              <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
-              <option value="gemini-2.5-flash-lite">Gemini 2.5 Flash Lite</option>
-              <option value="gemini-2.0-flash">Gemini 2.0 Flash</option>
-            </select>
-          </div>
+        <!-- Collapsible Manual Upload Fallback -->
+        <details class="manual-fallback">
+          <summary>📁 Manual Upload (Optional — Upload Photo, Audio, or Paste Notes)</summary>
+          <form id="teacherUploadForm" enctype="multipart/form-data" style="margin-top: 14px;">
+            <div class="form-group">
+              <label for="lessonTitleInput">📖 Lecture Topic / Title (Optional)</label>
+              <input id="lessonTitleInput" name="lesson_title" type="text" placeholder="e.g., Newton's Laws of Motion / Wave Optics" />
+            </div>
 
-          <button id="uploadSubmitBtn" class="btn btn-primary" type="submit">
-            🚀 Process &amp; Publish Live to Server
-          </button>
+            <div class="form-group">
+              <label for="boardImageInput">📷 Upload Board Photo(s) (Optional)</label>
+              <input id="boardImageInput" name="images" type="file" accept="image/*" multiple />
+              <img id="boardImagePreview" class="image-preview hidden" alt="Selected board snapshot preview" />
+            </div>
 
-          <div id="uploadStatusAlert" class="alert hidden" role="status" aria-live="polite"></div>
-        </form>
+            <div class="form-group">
+              <label for="lectureAudioInput">🎙️ Upload Audio File (Optional — MP3, WAV, M4A, OGG)</label>
+              <input id="lectureAudioInput" name="audio" type="file" accept="audio/*" />
+            </div>
+
+            <div class="form-group">
+              <label for="notesTextInput">📝 Or Paste Lecture Notes / Transcript (Optional)</label>
+              <textarea id="notesTextInput" name="notes_text" placeholder="Paste your class notes, formulas, or spoken transcript here..."></textarea>
+            </div>
+
+            <div class="form-group">
+              <label for="modelSelectInput">🤖 Gemini Model</label>
+              <select id="modelSelectInput" name="model_name">
+                <option value="gemini-3.5-flash-lite" selected>Gemini 3.5 Flash Lite (Auto 503 Retry &amp; Fallback)</option>
+                <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
+                <option value="gemini-2.5-flash-lite">Gemini 2.5 Flash Lite</option>
+                <option value="gemini-2.0-flash">Gemini 2.0 Flash</option>
+              </select>
+            </div>
+
+            <button id="uploadSubmitBtn" class="btn btn-primary" type="submit">
+              🚀 Process &amp; Publish Manual Files
+            </button>
+          </form>
+        </details>
       </section>
 
       <!-- ================================================================ -->

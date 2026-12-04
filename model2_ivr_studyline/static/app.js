@@ -1,64 +1,61 @@
 (function () {
+  // =========================================================================
+  // 1. PWA INSTALLATION & SERVICE WORKER
+  // =========================================================================
   let deferredInstallPrompt = null;
   let currentPlaybackRate = 1.0;
 
-  // 1. Register PWA Service Worker
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", () => {
       navigator.serviceWorker.register("/sw.js").catch((err) => {
-        console.warn("[Sight One PWA] SW registration warning:", err);
+        console.warn("[Sight One PWA] SW warning:", err);
       });
     });
   }
 
-  // 2. Install Sight One Prompt (Android / Chrome / Edge)
   const installBtn = document.getElementById("installAppBtn");
   const iosHint = document.getElementById("iosInstallHint");
 
   window.addEventListener("beforeinstallprompt", (e) => {
     e.preventDefault();
     deferredInstallPrompt = e;
-    if (installBtn) installBtn.classList.remove("hidden");
+    installBtn?.classList.remove("hidden");
   });
 
-  if (installBtn) {
-    installBtn.addEventListener("click", async () => {
-      if (!deferredInstallPrompt) return;
-      deferredInstallPrompt.prompt();
-      const { outcome } = await deferredInstallPrompt.userChoice;
-      deferredInstallPrompt = null;
-      if (outcome === "accepted") {
-        installBtn.classList.add("hidden");
-      }
-    });
-  }
+  installBtn?.addEventListener("click", async () => {
+    if (!deferredInstallPrompt) return;
+    deferredInstallPrompt.prompt();
+    const { outcome } = await deferredInstallPrompt.userChoice;
+    deferredInstallPrompt = null;
+    if (outcome === "accepted") installBtn.classList.add("hidden");
+  });
 
-  // Detect iOS Safari where beforeinstallprompt is not fired
   const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent);
   const isStandalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone;
-  if (isIos && !isStandalone && iosHint) {
-    iosHint.classList.remove("hidden");
+  if (isIos && !isStandalone) iosHint?.classList.remove("hidden");
+
+  // =========================================================================
+  // 2. ACCESSIBILITY THEME & NAVIGATION
+  // =========================================================================
+  const contrastBtn = document.getElementById("contrastToggleBtn");
+  if (localStorage.getItem("sightOneHighContrast") === "true") {
+    document.body.classList.add("high-contrast");
   }
 
-  // 3. High-Contrast Accessibility Toggle
-  const contrastBtn = document.getElementById("contrastToggleBtn");
-  const savedContrast = localStorage.getItem("sightOneHighContrast") === "true";
-  if (savedContrast) document.body.classList.add("high-contrast");
-
-  if (contrastBtn) {
+  function updateContrastLabel() {
+    if (!contrastBtn) return;
     contrastBtn.textContent = document.body.classList.contains("high-contrast")
       ? "🎨 Navy & Gold Theme"
-      : "♿ High Contrast (Yellow/Black)";
-
-    contrastBtn.addEventListener("click", () => {
-      document.body.classList.toggle("high-contrast");
-      const active = document.body.classList.contains("high-contrast");
-      localStorage.setItem("sightOneHighContrast", String(active));
-      contrastBtn.textContent = active ? "🎨 Navy & Gold Theme" : "♿ High Contrast (Yellow/Black)";
-    });
+      : "♿ High Contrast";
   }
+  updateContrastLabel();
 
-  // 4. Mobile Section Switcher (Teacher Upload vs Student View)
+  contrastBtn?.addEventListener("click", () => {
+    document.body.classList.toggle("high-contrast");
+    localStorage.setItem("sightOneHighContrast", String(document.body.classList.contains("high-contrast")));
+    updateContrastLabel();
+  });
+
   const navTeacherBtn = document.getElementById("navTeacherBtn");
   const navStudentBtn = document.getElementById("navStudentBtn");
   const teacherSection = document.getElementById("teacherSection");
@@ -78,11 +75,725 @@
       navStudentBtn?.classList.remove("active");
     }
   }
-
   navTeacherBtn?.addEventListener("click", () => setMobileSection("teacher"));
   navStudentBtn?.addEventListener("click", () => setMobileSection("student"));
 
-  // 5. Student Key Tabs (1, 2, 3)
+  // =========================================================================
+  // 3. EARCONS & SPEECH SYNTHESIS (BLIND FEEDBACK)
+  // =========================================================================
+  let isSpeakingFeedback = false;
+
+  function playEarcon(type) {
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+
+      function tone(freq, startOffset, duration, waveType, vol) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = waveType || "sine";
+        osc.frequency.setValueAtTime(freq, now + startOffset);
+        gain.gain.setValueAtTime(vol || 0.2, now + startOffset);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + startOffset + duration);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + startOffset);
+        osc.stop(now + startOffset + duration + 0.02);
+      }
+
+      if (type === "start") {
+        tone(440, 0.0, 0.12, "sine", 0.22);
+        tone(880, 0.14, 0.18, "sine", 0.25);
+      } else if (type === "stop") {
+        tone(880, 0.0, 0.12, "sine", 0.25);
+        tone(440, 0.14, 0.20, "sine", 0.22);
+      } else if (type === "snap") {
+        tone(1200, 0.0, 0.05, "sine", 0.15);
+      } else if (type === "success") {
+        tone(523.25, 0.0, 0.11, "triangle", 0.22);
+        tone(659.25, 0.12, 0.11, "triangle", 0.22);
+        tone(783.99, 0.24, 0.26, "triangle", 0.26);
+      } else if (type === "error") {
+        tone(180, 0.0, 0.25, "sawtooth", 0.18);
+      }
+    } catch (e) {}
+  }
+
+  function speak(text) {
+    if (!("speechSynthesis" in window) || !text) return;
+    try {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.rate = 1.08;
+      utter.lang = "en-US";
+      isSpeakingFeedback = true;
+      utter.onend = () => { setTimeout(() => { isSpeakingFeedback = false; }, 450); };
+      utter.onerror = () => { isSpeakingFeedback = false; };
+      window.speechSynthesis.speak(utter);
+    } catch (e) {
+      isSpeakingFeedback = false;
+    }
+  }
+
+  // =========================================================================
+  // 4. LIVE CAMERA + MIC STUDIO (getUserMedia + MediaRecorder + Auto-Capture)
+  // =========================================================================
+  const liveVideo = document.getElementById("liveCameraVideo");
+  const camPlaceholder = document.getElementById("cameraPlaceholder");
+  const captureCanvas = document.getElementById("captureCanvas");
+  const recBanner = document.getElementById("studioRecBanner");
+  const recStatusText = document.getElementById("studioRecStatusText");
+  const recMetrics = document.getElementById("studioRecMetrics");
+
+  const startLiveBtn = document.getElementById("startLiveBtn");
+  const snapBoardBtn = document.getElementById("snapBoardBtn");
+  const stopLiveBtn = document.getElementById("stopLiveBtn");
+  const flipCameraBtn = document.getElementById("flipCameraBtn");
+  const previewCameraBtn = document.getElementById("previewCameraBtn");
+  const autoCaptureToggle = document.getElementById("autoCaptureToggle");
+  const autoCaptureInterval = document.getElementById("autoCaptureInterval");
+
+  const capturedGallerySection = document.getElementById("capturedGallerySection");
+  const capturedCountLabel = document.getElementById("capturedCountLabel");
+  const capturedThumbs = document.getElementById("capturedThumbs");
+  const clearSnapsBtn = document.getElementById("clearSnapsBtn");
+
+  const statusAlert = document.getElementById("uploadStatusAlert");
+  const liveRetryBox = document.getElementById("liveRetryBox");
+  const retryLiveUploadBtn = document.getElementById("retryLiveUploadBtn");
+
+  let mediaStream = null;
+  let audioRecorder = null;
+  let audioChunks = [];
+  let audioExt = "webm";
+  let audioMime = "audio/webm";
+  let capturedSnapshots = []; // Array of { blob, url }
+  let isRecording = false;
+  let recStartTime = 0;
+  let recTimerHandle = null;
+  let autoCaptureHandle = null;
+  let facingMode = "environment"; // Rear camera default on phones
+  let pendingLivePayload = null;  // Safety buffer on network/503 error
+
+  function formatDuration(sec) {
+    const m = String(Math.floor(sec / 60)).padStart(2, "0");
+    const s = String(sec % 60).padStart(2, "0");
+    return `${m}:${s}`;
+  }
+
+  function updateMetricsUI() {
+    const elapsed = isRecording ? Math.floor((Date.now() - recStartTime) / 1000) : 0;
+    if (recMetrics) {
+      recMetrics.textContent = `${formatDuration(elapsed)} • ${capturedSnapshots.length} Snaps`;
+    }
+  }
+
+  function renderCapturedGallery() {
+    if (!capturedGallerySection || !capturedThumbs || !capturedCountLabel) return;
+    capturedCountLabel.textContent = `🖼️ Captured Board Snapshots (${capturedSnapshots.length})`;
+    if (capturedSnapshots.length === 0) {
+      capturedGallerySection.classList.add("hidden");
+      capturedThumbs.innerHTML = "";
+    } else {
+      capturedGallerySection.classList.remove("hidden");
+      capturedThumbs.innerHTML = capturedSnapshots
+        .map((item, idx) => `<img src="${item.url}" alt="Board snapshot ${idx + 1}" />`)
+        .join("");
+    }
+    updateMetricsUI();
+  }
+
+  clearSnapsBtn?.addEventListener("click", () => {
+    capturedSnapshots.forEach((s) => URL.revokeObjectURL(s.url));
+    capturedSnapshots = [];
+    renderCapturedGallery();
+  });
+
+  async function openLiveStreams(needAudio) {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error("Camera/Microphone requires HTTPS or localhost.");
+    }
+
+    // Stop previous stream if reopening
+    stopMediaStreams();
+
+    try {
+      mediaStream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: facingMode },
+          width: { ideal: 1280 },
+          height: { ideal: 720 }
+        },
+        audio: needAudio
+          ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+          : false
+      });
+    } catch (camErr) {
+      console.warn("[Sight One Camera] Video+Audio failed, trying audio-only fallback:", camErr);
+      if (!needAudio) throw camErr;
+      // Graceful fallback: mic-only if phone/laptop has no camera or video denied
+      mediaStream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+      });
+    }
+
+    const hasVideo = mediaStream.getVideoTracks().length > 0;
+    if (hasVideo && liveVideo) {
+      liveVideo.srcObject = mediaStream;
+      liveVideo.classList.add("active");
+      camPlaceholder?.classList.add("hidden");
+      try { await liveVideo.play(); } catch (e) {}
+    } else {
+      liveVideo?.classList.remove("active");
+      if (camPlaceholder) {
+        camPlaceholder.textContent = "🎙️ Microphone active (Audio-only mode — camera not available)";
+        camPlaceholder.classList.remove("hidden");
+      }
+    }
+    return mediaStream;
+  }
+
+  function stopMediaStreams() {
+    if (mediaStream) {
+      mediaStream.getTracks().forEach((t) => {
+        try { t.stop(); } catch (e) {}
+      });
+      mediaStream = null;
+    }
+    if (liveVideo) {
+      liveVideo.srcObject = null;
+      liveVideo.classList.remove("active");
+    }
+    camPlaceholder?.classList.remove("hidden");
+  }
+
+  function captureBoardSnapshot(announce) {
+    if (!liveVideo || !captureCanvas || !mediaStream || mediaStream.getVideoTracks().length === 0) {
+      if (announce) speak("Camera preview is not active.");
+      return false;
+    }
+    if (liveVideo.videoWidth === 0 || liveVideo.videoHeight === 0) {
+      return false;
+    }
+
+    const ctx = captureCanvas.getContext("2d");
+    captureCanvas.width = 800;
+    captureCanvas.height = 600;
+    ctx.drawImage(liveVideo, 0, 0, 800, 600);
+
+    captureCanvas.toBlob((blob) => {
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
+      capturedSnapshots.push({ blob, url });
+      renderCapturedGallery();
+      playEarcon("snap");
+      if (announce) speak("Board captured");
+    }, "image/jpeg", 0.85);
+
+    return true;
+  }
+
+  function getSupportedAudioMime() {
+    const candidates = [
+      { mime: "audio/webm;codecs=opus", ext: "webm" },
+      { mime: "audio/webm", ext: "webm" },
+      { mime: "audio/mp4", ext: "m4a" },
+      { mime: "audio/ogg;codecs=opus", ext: "ogg" }
+    ];
+    if (typeof MediaRecorder === "undefined" || !MediaRecorder.isTypeSupported) {
+      return { mime: "", ext: "webm" };
+    }
+    for (const c of candidates) {
+      if (MediaRecorder.isTypeSupported(c.mime)) return c;
+    }
+    return { mime: "", ext: "webm" };
+  }
+
+  function startAutoCaptureTimer() {
+    stopAutoCaptureTimer();
+    if (!autoCaptureToggle?.checked) return;
+    const secs = parseInt(autoCaptureInterval?.value || "15", 10);
+    // Snap initial frame after camera exposure settles (matches recorders.py)
+    setTimeout(() => {
+      if (isRecording && autoCaptureToggle?.checked) {
+        captureBoardSnapshot(false);
+      }
+    }, 1200);
+    autoCaptureHandle = setInterval(() => {
+      if (isRecording && autoCaptureToggle?.checked) {
+        captureBoardSnapshot(false);
+      }
+    }, secs * 1000);
+  }
+
+  function stopAutoCaptureTimer() {
+    if (autoCaptureHandle) {
+      clearInterval(autoCaptureHandle);
+      autoCaptureHandle = null;
+    }
+  }
+
+  previewCameraBtn?.addEventListener("click", async () => {
+    try {
+      await openLiveStreams(false);
+      snapBoardBtn.disabled = false;
+      speak("Camera preview active");
+    } catch (err) {
+      statusAlert.className = "alert alert-error";
+      statusAlert.textContent = `⚠️ Could not open camera: ${err.message}`;
+      statusAlert.classList.remove("hidden");
+    }
+  });
+
+  flipCameraBtn?.addEventListener("click", async () => {
+    facingMode = facingMode === "environment" ? "user" : "environment";
+    if (mediaStream && !isRecording) {
+      await openLiveStreams(false);
+    } else if (isRecording) {
+      // Switch only video track while keeping audio recording uninterrupted!
+      try {
+        const newVidStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { exact: facingMode }, width: { ideal: 1280 }, height: { ideal: 720 } }
+        });
+        const newTrack = newVidStream.getVideoTracks()[0];
+        if (newTrack && mediaStream) {
+          mediaStream.getVideoTracks().forEach((t) => {
+            mediaStream.removeTrack(t);
+            t.stop();
+          });
+          mediaStream.addTrack(newTrack);
+          liveVideo.srcObject = mediaStream;
+        }
+      } catch (e) {
+        console.warn("Camera flip failed:", e);
+      }
+    }
+  });
+
+  snapBoardBtn?.addEventListener("click", () => captureBoardSnapshot(true));
+
+  async function startLiveRecording(fromVoice) {
+    if (isRecording) {
+      if (fromVoice) speak("Recording is already active");
+      return;
+    }
+
+    liveRetryBox?.classList.add("hidden");
+    statusAlert?.classList.add("hidden");
+
+    try {
+      const stream = await openLiveStreams(true);
+      const audioTracks = stream.getAudioTracks();
+      if (audioTracks.length === 0) {
+        throw new Error("Microphone permission was not granted.");
+      }
+
+      // Reset session buffers
+      capturedSnapshots.forEach((s) => URL.revokeObjectURL(s.url));
+      capturedSnapshots = [];
+      renderCapturedGallery();
+      audioChunks = [];
+
+      const audioOnlyStream = new MediaStream(audioTracks);
+      const chosen = getSupportedAudioMime();
+      audioMime = chosen.mime || "audio/webm";
+      audioExt = chosen.ext;
+
+      audioRecorder = chosen.mime
+        ? new MediaRecorder(audioOnlyStream, { mimeType: chosen.mime })
+        : new MediaRecorder(audioOnlyStream);
+
+      audioRecorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) audioChunks.push(ev.data);
+      };
+
+      audioRecorder.start(1000);
+      isRecording = true;
+      recStartTime = Date.now();
+
+      if (recBanner) recBanner.className = "rec-banner rec-active";
+      if (recStatusText) recStatusText.textContent = "🔴 RECORDING LIVE — Speak & show board";
+      startLiveBtn.disabled = true;
+      snapBoardBtn.disabled = false;
+      stopLiveBtn.disabled = false;
+
+      recTimerHandle = setInterval(updateMetricsUI, 1000);
+      startAutoCaptureTimer();
+
+      playEarcon("start");
+      speak("Recording started");
+    } catch (err) {
+      playEarcon("error");
+      statusAlert.className = "alert alert-error";
+      statusAlert.textContent = `❌ Could not start live studio: ${err.message}`;
+      statusAlert.classList.remove("hidden");
+      speak("Could not start recording. Please allow microphone and camera access.");
+    }
+  }
+
+  async function uploadPayloadToServer(audioBlob, snapsArray, extName, mimeType) {
+    statusAlert.className = "alert alert-info";
+    statusAlert.textContent = "🤖 Processing lecture with Gemini AI & updating Student View + Exotel IVR...";
+    statusAlert.classList.remove("hidden");
+    liveRetryBox?.classList.add("hidden");
+
+    const formData = new FormData();
+    const titleHint = document.getElementById("lessonTitleInput")?.value?.trim();
+    const modelChoice = document.getElementById("modelSelectInput")?.value || "gemini-3.5-flash-lite";
+    if (titleHint) formData.append("lesson_title", titleHint);
+    formData.append("model_name", modelChoice);
+
+    if (audioBlob && audioBlob.size > 0) {
+      formData.append("audio", new File([audioBlob], `live_lecture.${extName}`, { type: mimeType }));
+    }
+    snapsArray.forEach((snap, idx) => {
+      formData.append("images", snap.blob, `board_snap_${String(idx + 1).padStart(3, "0")}.jpg`);
+    });
+
+    try {
+      const response = await fetch("/upload", { method: "POST", body: formData });
+      const data = await response.json();
+      if (!response.ok || !data.success) {
+        throw new Error(data.error || "Server processing error.");
+      }
+
+      pendingLivePayload = null;
+      refreshStudentView(data.lesson_data, data.version);
+
+      playEarcon("success");
+      speak("Lecture is now live on Sight One");
+
+      statusAlert.className = "alert alert-success";
+      statusAlert.innerHTML =
+        `✅ <strong>Lecture is now LIVE on Sight One &amp; Exotel!</strong><br/>` +
+        `Topic: <em>${escapeHtml(data.lesson_data?.lesson_title || "Class Lecture")}</em> — Keys 1, 2, 3 updated.`;
+
+      if (window.innerWidth <= 900) setMobileSection("student");
+      activateTab("3");
+    } catch (err) {
+      playEarcon("error");
+      speak("Upload paused due to an error. Your recording is safely saved. Tap retry.");
+      statusAlert.className = "alert alert-error";
+      statusAlert.textContent = `❌ Processing error: ${err.message}`;
+      liveRetryBox?.classList.remove("hidden");
+    }
+  }
+
+  async function stopLiveRecordingAndPublish() {
+    if (!isRecording) return;
+    isRecording = false;
+    stopAutoCaptureTimer();
+    if (recTimerHandle) {
+      clearInterval(recTimerHandle);
+      recTimerHandle = null;
+    }
+
+    // Grab final board frame before closing stream if none captured yet
+    if (capturedSnapshots.length === 0) {
+      captureBoardSnapshot(false);
+    }
+
+    if (recBanner) recBanner.className = "rec-banner rec-standby";
+    if (recStatusText) recStatusText.textContent = "⚪ PROCESSING — Sending to Sight One server...";
+    startLiveBtn.disabled = false;
+    snapBoardBtn.disabled = true;
+    stopLiveBtn.disabled = true;
+
+    playEarcon("stop");
+    speak("Processing lecture, please wait");
+
+    const finishedAudioBlob = await new Promise((resolve) => {
+      if (!audioRecorder || audioRecorder.state === "inactive") {
+        resolve(new Blob(audioChunks, { type: audioMime }));
+        return;
+      }
+      audioRecorder.onstop = () => {
+        resolve(new Blob(audioChunks, { type: audioMime }));
+      };
+      try { audioRecorder.stop(); } catch (e) { resolve(new Blob(audioChunks, { type: audioMime })); }
+    });
+
+    stopMediaStreams();
+
+    // Preserve in memory safety buffer in case network or Gemini 503 fails
+    pendingLivePayload = {
+      audioBlob: finishedAudioBlob,
+      snapshots: [...capturedSnapshots],
+      ext: audioExt,
+      mime: audioMime
+    };
+
+    if (recStatusText) recStatusText.textContent = "⚪ STANDBY — Ready to capture class live";
+    await uploadPayloadToServer(
+      pendingLivePayload.audioBlob,
+      pendingLivePayload.snapshots,
+      pendingLivePayload.ext,
+      pendingLivePayload.mime
+    );
+  }
+
+  startLiveBtn?.addEventListener("click", () => startLiveRecording(false));
+  stopLiveBtn?.addEventListener("click", () => stopLiveRecordingAndPublish());
+  retryLiveUploadBtn?.addEventListener("click", () => {
+    if (pendingLivePayload) {
+      speak("Retrying upload now");
+      uploadPayloadToServer(
+        pendingLivePayload.audioBlob,
+        pendingLivePayload.snapshots,
+        pendingLivePayload.ext,
+        pendingLivePayload.mime
+      );
+    }
+  });
+
+  // =========================================================================
+  // 5. CONTINUOUS BROWSER VOICE RECOGNITION (MATCHING MODEL 1 COMMANDS)
+  // =========================================================================
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const voiceBadge = document.getElementById("voiceStatusBadge");
+  const voiceBox = document.getElementById("voiceTranscriptBox");
+  const toggleVoiceBtn = document.getElementById("toggleVoiceBtn");
+  const readCommandsBtn = document.getElementById("readCommandsBtn");
+  const wakeWordOnlyCheckbox = document.getElementById("wakeWordOnlyCheckbox");
+
+  let recognition = null;
+  let voiceListening = false;
+  let voiceUserPaused = false;
+  let voiceWaitingGesture = false;
+  let requireWakeWord = false; // Allow direct "Start recording" OR "Sight One start recording"
+
+  const WAKE_REGEX = /(?:^|\b)(?:hey\s+|ok\s+|okay\s+|hello\s+)?(?:sight\s*one|site\s*one|side\s*one|cite\s*one|sight\s*1|site\s*1|sightone|siteone|sign\s*one|sight\s*on|hey\s*sight|hey\s*site)(?:\s+app)?(?:\s+start\s+listening)?\b/i;
+
+  function syncVoiceUI() {
+    if (!voiceBadge || !toggleVoiceBtn) return;
+    if (voiceUserPaused) {
+      voiceBadge.className = "voice-badge voice-standby";
+      voiceBadge.textContent = "⚪ Voice Paused (Tap to Resume)";
+      toggleVoiceBtn.className = "btn btn-voice paused";
+      toggleVoiceBtn.textContent = "🎤 Resume Voice";
+    } else if (voiceWaitingGesture) {
+      voiceBadge.className = "voice-badge voice-standby";
+      voiceBadge.textContent = "👆 Tap Anywhere Once to Enable Voice";
+      toggleVoiceBtn.className = "btn btn-voice paused";
+      toggleVoiceBtn.textContent = "🎤 Enable Voice";
+    } else if (voiceListening) {
+      voiceBadge.className = "voice-badge voice-listening";
+      voiceBadge.textContent = requireWakeWord
+        ? '🟢 Listening (Say "Sight One...")'
+        : '🟢 Always Listening (Ready for Commands)';
+      toggleVoiceBtn.className = "btn btn-voice";
+      toggleVoiceBtn.textContent = "🛑 Pause Voice";
+    } else {
+      voiceBadge.className = "voice-badge voice-standby";
+      voiceBadge.textContent = "⏳ Starting Voice...";
+    }
+  }
+
+  function handleVoicePhrase(raw) {
+    if (!raw || isSpeakingFeedback) return;
+    const trimmed = raw.trim();
+    const lower = trimmed.toLowerCase();
+    const hasWake = WAKE_REGEX.test(lower);
+
+    if (requireWakeWord && !hasWake) return;
+
+    const cmd = hasWake ? lower.replace(WAKE_REGEX, " ").trim() : lower;
+    if (voiceBox) voiceBox.textContent = `🗣️ Heard: "${trimmed}"`;
+
+    // Start recording / Start lecture
+    if (
+      cmd.includes("start recording") ||
+      cmd.includes("start lecture") ||
+      cmd.includes("start the lecture") ||
+      cmd.includes("start the lec") ||
+      cmd.includes("start class") ||
+      cmd.includes("begin recording") ||
+      cmd.includes("begin class")
+    ) {
+      startLiveRecording(true);
+      return;
+    }
+
+    // Capture board / Take photo
+    if (
+      cmd.includes("capture board") ||
+      cmd.includes("take photo") ||
+      cmd.includes("snap board") ||
+      cmd.includes("capture photo") ||
+      cmd.includes("take snapshot") ||
+      cmd.includes("take picture")
+    ) {
+      captureBoardSnapshot(true);
+      return;
+    }
+
+    // Stop recording / Finish lecture -> automatically uploads to /upload
+    if (
+      cmd.includes("stop recording") ||
+      cmd.includes("finish lecture") ||
+      cmd.includes("stop lecture") ||
+      cmd.includes("stop the lecture") ||
+      cmd.includes("stop the lec") ||
+      cmd.includes("end class") ||
+      cmd.includes("finish class") ||
+      cmd.includes("publish lecture")
+    ) {
+      if (isRecording) {
+        stopLiveRecordingAndPublish();
+      } else {
+        speak("No recording is currently active.");
+      }
+      return;
+    }
+
+    // Ignore playback/navigation voice triggers mid-recording so lecture speech doesn't fire them
+    if (isRecording) return;
+
+    // Student View playback & navigation commands
+    if (cmd.includes("stop audio") || cmd.includes("pause audio") || cmd.includes("silence")) {
+      document.getElementById("stopSpeechBtn")?.click();
+      return;
+    }
+    if (cmd.includes("listen file") || cmd.includes("play audio") || cmd.includes("play explanation") || cmd.includes("full explanation")) {
+      if (window.innerWidth <= 900) setMobileSection("student");
+      activateTab("1");
+      const a1 = document.getElementById("audioPlayer1");
+      if (a1) { a1.play().catch(() => {}); speak("Playing full lecture explanation"); }
+      return;
+    }
+    if (cmd.includes("read summary") || cmd.includes("play summary") || cmd.includes("summary")) {
+      if (window.innerWidth <= 900) setMobileSection("student");
+      activateTab("3");
+      const a3 = document.getElementById("audioPlayer3");
+      if (a3) { a3.play().catch(() => {}); speak("Playing lecture summary"); }
+      return;
+    }
+    if (cmd.includes("explain diagram") || cmd.includes("diagram") || cmd.includes("shape") || cmd.includes("graph") || cmd.includes("image")) {
+      if (window.innerWidth <= 900) setMobileSection("student");
+      activateTab("2");
+      const a2 = document.getElementById("audioPlayer2");
+      if (a2) { a2.play().catch(() => {}); speak("Playing diagrams and shapes explanation"); }
+      return;
+    }
+    if (cmd.includes("retry")) {
+      if (pendingLivePayload) retryLiveUploadBtn?.click();
+      return;
+    }
+    if (hasWake && (!cmd || cmd === "listening")) {
+      playEarcon("start");
+      speak("Sight One is listening. Say start recording, capture board, stop recording, or read summary.");
+    }
+  }
+
+  function startVoiceRecognition(silentIfBlocked) {
+    if (!SpeechRecognition) {
+      if (voiceBox) voiceBox.textContent = "ℹ️ Hands-free Web Speech works best in Chrome, Edge, or Android Chrome.";
+      if (voiceBadge) voiceBadge.textContent = "ℹ️ Voice API Unavailable";
+      return;
+    }
+    if (voiceListening) {
+      syncVoiceUI();
+      return;
+    }
+
+    voiceUserPaused = false;
+    try {
+      const rec = new SpeechRecognition();
+      rec.continuous = true;
+      rec.interimResults = false;
+      rec.lang = "en-US";
+
+      rec.onstart = () => {
+        voiceListening = true;
+        voiceWaitingGesture = false;
+        syncVoiceUI();
+      };
+
+      rec.onresult = (event) => {
+        const last = event.results[event.results.length - 1];
+        if (last && last.isFinal) {
+          handleVoicePhrase(last[0].transcript);
+        }
+      };
+
+      rec.onerror = (event) => {
+        const err = event && event.error;
+        if (err === "not-allowed" || err === "service-not-allowed") {
+          voiceListening = false;
+          if (silentIfBlocked) {
+            voiceWaitingGesture = true;
+            document.addEventListener("pointerdown", () => {
+              if (!voiceUserPaused && !voiceListening) startVoiceRecognition(false);
+            }, { once: true, capture: true });
+          } else {
+            speak("Please allow microphone permission in your browser.");
+          }
+          syncVoiceUI();
+        }
+      };
+
+      rec.onend = () => {
+        voiceListening = false;
+        if (!voiceUserPaused && !voiceWaitingGesture) {
+          setTimeout(() => startVoiceRecognition(true), 300);
+        } else {
+          syncVoiceUI();
+        }
+      };
+
+      recognition = rec;
+      rec.start();
+    } catch (e) {
+      voiceListening = false;
+      syncVoiceUI();
+    }
+  }
+
+  function pauseVoiceRecognition() {
+    voiceUserPaused = true;
+    voiceWaitingGesture = false;
+    if (recognition) {
+      try { recognition.stop(); } catch (e) {}
+    }
+    voiceListening = false;
+    syncVoiceUI();
+  }
+
+  toggleVoiceBtn?.addEventListener("click", () => {
+    if (voiceListening) pauseVoiceRecognition();
+    else startVoiceRecognition(false);
+  });
+
+  wakeWordOnlyCheckbox?.addEventListener("change", () => {
+    requireWakeWord = Boolean(wakeWordOnlyCheckbox.checked);
+    syncVoiceUI();
+  });
+
+  readCommandsBtn?.addEventListener("click", () => {
+    speak(
+      "Sight One voice commands: Say start recording to begin live audio and camera capture. " +
+      "Say capture board or take photo to snap the whiteboard. " +
+      "Say stop recording or finish lecture to upload and publish live. " +
+      "For students, say read summary, listen file, or explain diagram."
+    );
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.altKey && (e.key === "v" || e.key === "V")) {
+      e.preventDefault();
+      if (voiceListening) pauseVoiceRecognition();
+      else startVoiceRecognition(false);
+    }
+  });
+
+  // Auto-start hands-free listening immediately on page load
+  startVoiceRecognition(true);
+
+  // =========================================================================
+  // 6. STUDENT VIEW TABS, PLAYBACK SPEED & READ-ALOUD
+  // =========================================================================
   const tabBtns = document.querySelectorAll(".tab-btn");
   const tabPanels = document.querySelectorAll(".tab-panel");
 
@@ -101,45 +812,23 @@
     btn.addEventListener("click", () => activateTab(btn.dataset.tab));
   });
 
-  // 6. Playback Speed Control for All Built-In Audio Players
-  function applyPlaybackRate(rate) {
-    currentPlaybackRate = rate;
-    document.querySelectorAll("audio").forEach((el) => {
-      el.playbackRate = rate;
-    });
-  }
-
   document.querySelectorAll(".speed-chip").forEach((chip) => {
     chip.addEventListener("click", () => {
       document.querySelectorAll(".speed-chip").forEach((c) => c.classList.remove("active"));
       chip.classList.add("active");
-      const r = parseFloat(chip.dataset.rate || "1.0");
-      applyPlaybackRate(r);
+      currentPlaybackRate = parseFloat(chip.dataset.rate || "1.0");
+      document.querySelectorAll("audio").forEach((el) => { el.playbackRate = currentPlaybackRate; });
     });
   });
 
   document.querySelectorAll("audio").forEach((el) => {
-    el.addEventListener("play", () => {
-      el.playbackRate = currentPlaybackRate;
-    });
+    el.addEventListener("play", () => { el.playbackRate = currentPlaybackRate; });
   });
-
-  // 7. Instant Browser Speech Read-Aloud Helpers
-  function speakText(text) {
-    if (!("speechSynthesis" in window)) return;
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(text);
-    utter.rate = Math.min(2.0, Math.max(0.8, currentPlaybackRate));
-    window.speechSynthesis.speak(utter);
-  }
 
   document.querySelectorAll("[data-speak-target]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const targetId = btn.getAttribute("data-speak-target");
-      const targetEl = document.getElementById(targetId);
-      if (targetEl) {
-        speakText(targetEl.innerText || targetEl.textContent || "");
-      }
+      const targetEl = document.getElementById(btn.getAttribute("data-speak-target"));
+      if (targetEl) speak(targetEl.innerText || targetEl.textContent || "");
     });
   });
 
@@ -150,25 +839,28 @@
     });
   });
 
-  // 8. Board Image Preview on Teacher Upload
+  // =========================================================================
+  // 7. MANUAL UPLOAD FALLBACK + STUDENT VIEW REFRESH
+  // =========================================================================
   const imageInput = document.getElementById("boardImageInput");
   const previewImg = document.getElementById("boardImagePreview");
 
   imageInput?.addEventListener("change", () => {
     const file = imageInput.files && imageInput.files[0];
     if (!file) {
-      previewImg.classList.add("hidden");
+      previewImg?.classList.add("hidden");
       return;
     }
     const reader = new FileReader();
     reader.onload = (ev) => {
-      previewImg.src = ev.target.result;
-      previewImg.classList.remove("hidden");
+      if (previewImg) {
+        previewImg.src = ev.target.result;
+        previewImg.classList.remove("hidden");
+      }
     };
     reader.readAsDataURL(file);
   });
 
-  // 9. Update Student View Dynamically Without Reloading
   function escapeHtml(str) {
     return String(str || "")
       .replace(/&/g, "&amp;")
@@ -187,7 +879,6 @@
     if (titleEl) titleEl.textContent = lesson.lesson_title || "Classroom Lecture";
     if (subjectEl) subjectEl.textContent = lesson.subject_area || "General";
 
-    // Key 1: Full Uncapped Explanation + Formulas
     let fullText = lesson.complete_audio_tutor_script || lesson.two_sentence_summary || "No explanation available.";
     const formulas = Array.isArray(lesson.formulas_and_definitions) ? lesson.formulas_and_definitions : [];
     if (formulas.length > 0) {
@@ -201,7 +892,6 @@
     }
     if (key1Text) key1Text.textContent = fullText;
 
-    // Key 2: Important Shapes, Diagrams, Graphs & Images
     const diagrams = Array.isArray(lesson.spatial_diagrams) ? lesson.spatial_diagrams : [];
     if (key2Container) {
       if (diagrams.length === 0) {
@@ -225,7 +915,6 @@
       }
     }
 
-    // Key 3: Short 3-5 Min Summary
     const summaryHeadline = lesson.two_sentence_summary || "";
     const summary35 = lesson.lecture_summary_3_to_5_min || "";
     if (key3Text) {
@@ -234,7 +923,6 @@
         : (summary35 || summaryHeadline || "No summary available.");
     }
 
-    // Bust cache on all audio players so student plays newly uploaded audio immediately
     const ts = versionTs || Date.now();
     const audio1 = document.getElementById("audioPlayer1");
     const audio2 = document.getElementById("audioPlayer2");
@@ -244,63 +932,48 @@
     if (audio3) { audio3.src = `/audio/3?v=${ts}`; audio3.load(); }
   }
 
-  // 10. Teacher Upload Form Submission
   const uploadForm = document.getElementById("teacherUploadForm");
   const submitBtn = document.getElementById("uploadSubmitBtn");
-  const statusAlert = document.getElementById("uploadStatusAlert");
 
   uploadForm?.addEventListener("submit", async (e) => {
     e.preventDefault();
-
-    const imgFile = document.getElementById("boardImageInput")?.files[0];
+    const imgCount = document.getElementById("boardImageInput")?.files?.length || 0;
     const audFile = document.getElementById("lectureAudioInput")?.files[0];
     const notesText = document.getElementById("notesTextInput")?.value?.trim() || "";
 
-    if (!imgFile && !audFile && !notesText) {
+    if (!imgCount && !audFile && !notesText) {
       statusAlert.className = "alert alert-error";
-      statusAlert.textContent = "⚠️ Please upload a board image, an audio recording, or paste lecture notes first.";
+      statusAlert.textContent = "⚠️ Please upload a board photo, audio file, or paste lecture notes first.";
       statusAlert.classList.remove("hidden");
       return;
     }
 
     submitBtn.disabled = true;
-    submitBtn.textContent = "⏳ Processing with Gemini & Updating Exotel IVR...";
+    submitBtn.textContent = "⏳ Processing Manual Files...";
     statusAlert.className = "alert alert-info";
-    statusAlert.textContent = "🤖 Gemini is analyzing your lecture and synthesizing audio for Student View and Exotel Keys 1, 2, 3...";
+    statusAlert.textContent = "🤖 Processing uploaded content with Gemini AI...";
     statusAlert.classList.remove("hidden");
 
-    const formData = new FormData(uploadForm);
-
     try {
-      const response = await fetch("/upload", {
-        method: "POST",
-        body: formData
-      });
+      const response = await fetch("/upload", { method: "POST", body: new FormData(uploadForm) });
       const data = await response.json();
-
       if (!response.ok || !data.success) {
         throw new Error(data.error || "Failed to process lecture.");
       }
-
       refreshStudentView(data.lesson_data, data.version);
-
+      playEarcon("success");
+      speak("Lecture is now live on Sight One");
       statusAlert.className = "alert alert-success";
-      statusAlert.innerHTML =
-        `✅ <strong>Summary & Explanation Released Live at Server!</strong><br/>` +
-        `Topic: <em>${escapeHtml(data.lesson_data?.lesson_title || "Updated Lecture")}</em>. ` +
-        `Student View and Exotel Keys 1, 2, 3 are now updated.`;
-
-      // On mobile screens, switch smoothly to Student View tab after upload succeeds
-      if (window.innerWidth <= 900) {
-        setMobileSection("student");
-      }
+      statusAlert.innerHTML = `✅ <strong>Lecture is now LIVE on Sight One &amp; Exotel!</strong> Topic: <em>${escapeHtml(data.lesson_data?.lesson_title || "Updated Lecture")}</em>`;
+      if (window.innerWidth <= 900) setMobileSection("student");
       activateTab("3");
     } catch (err) {
+      playEarcon("error");
       statusAlert.className = "alert alert-error";
-      statusAlert.textContent = `❌ Upload failed: ${err.message}. Your inputs are preserved — please retry.`;
+      statusAlert.textContent = `❌ Manual upload failed: ${err.message}`;
     } finally {
       submitBtn.disabled = false;
-      submitBtn.textContent = "🚀 Process & Publish Live to Server";
+      submitBtn.textContent = "🚀 Process & Publish Manual Files";
     }
   });
 })();
