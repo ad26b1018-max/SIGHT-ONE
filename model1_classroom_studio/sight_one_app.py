@@ -158,7 +158,7 @@ with st.sidebar:
 
     selected_ai_model = st.selectbox(
         "Gemini Model Version",
-        options=["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"],
+        options=["gemini-3.5-flash-lite", "gemini-3.8-flash"],
         index=0,
         help="Active multimodal models with automatic 503 exponential retry and fallback chain."
     )
@@ -384,12 +384,12 @@ def render_lecture_safety_buffer_panel(target_view: str = "Model 1"):
                 execute_buffered_synthesis(pending, selected_ai_model, deploy_ivr_flag)
 
         with c2:
-            if st.button("🔀 [Retry with Gemini 2.5 Flash Lite]", key=f"btn_retry_25_{target_view}", use_container_width=True, help="Retry forcing Gemini 2.5 Flash Lite"):
-                execute_buffered_synthesis(pending, "gemini-2.5-flash-lite", deploy_ivr_flag)
+            if st.button("🔀 [Retry with Gemini 3.8 Flash]", key=f"btn_retry_25_{target_view}", use_container_width=True, help="Retry forcing Gemini 3.8 Flash"):
+                execute_buffered_synthesis(pending, "gemini-3.8-flash", deploy_ivr_flag)
 
         with c3:
-            if st.button("⚡ [Retry with Gemini 2.0 Flash]", key=f"btn_retry_20_{target_view}", use_container_width=True, help="Fallback using Gemini 2.0 Flash"):
-                execute_buffered_synthesis(pending, "gemini-2.0-flash", deploy_ivr_flag)
+            if st.button("⚡ [Retry with 3.5 Flash Lite]", key=f"btn_retry_20_{target_view}", use_container_width=True, help="Retry using Gemini 3.5 Flash Lite"):
+                execute_buffered_synthesis(pending, "gemini-3.5-flash-lite", deploy_ivr_flag)
 
         with c4:
             if st.button("🗑️ [Discard Preserved Lecture]", key=f"btn_discard_pending_{target_view}", use_container_width=True, help="Clear this recording if you wish to record a new class"):

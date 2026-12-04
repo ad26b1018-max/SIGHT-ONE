@@ -443,7 +443,7 @@
 
     const formData = new FormData();
     const titleHint = document.getElementById("lessonTitleInput")?.value?.trim();
-    const modelChoice = document.getElementById("modelSelectInput")?.value || "gemini-2.5-flash";
+    const modelChoice = document.getElementById("modelSelectInput")?.value || "gemini-3.5-flash-lite";
     if (titleHint) formData.append("lesson_title", titleHint);
     formData.append("model_name", modelChoice);
 

@@ -289,7 +289,7 @@ def upload_lecture():
     """
     lesson_title = (request.form.get("lesson_title") or "").strip()
     notes_text = (request.form.get("notes_text") or "").strip()
-    model_name = (request.form.get("model_name") or "gemini-2.5-flash").strip()
+    model_name = (request.form.get("model_name") or "gemini-3.5-flash-lite").strip()
 
     # Support both multi-image live studio ('images') and single-file manual upload ('image')
     image_files = [f for f in request.files.getlist("images") if f and f.filename]

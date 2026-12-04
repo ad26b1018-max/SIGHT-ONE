@@ -23,7 +23,7 @@ def generate_ivr_lesson_data(
     audio_path: Optional[str] = None,
     output_json_path: str = "lesson_data.json",
     api_key: Optional[str] = None,
-    model_name: str = "gemini-2.5-flash",
+    model_name: str = "gemini-3.5-flash-lite",
     fallback_models: Optional[List[str]] = None,
     status_callback: Optional[Callable[[str], None]] = None
 ) -> dict:

@@ -3,7 +3,7 @@ Robust Google Gemini Multimodal Client.
 Features:
 - Persistent project-root .env API key loading and saving.
 - Automatic exponential retry on 503 (Heavy Server) / 429 transient errors.
-- Active fallback model chain: ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"].
+- Active fallback model chain: ["gemini-3.5-flash-lite", "gemini-3.8-flash"].
 - Clean audio MIME normalization (strips ';codecs=opus' etc.) for browser MediaRecorder uploads.
 - Detailed per-model error reporting across the entire fallback chain.
 """
@@ -19,7 +19,7 @@ BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 ENV_FILE_PATH = os.path.join(BASE_DIR, ".env")
 ENV_EXAMPLE_PATH = os.path.join(BASE_DIR, ".env.example")
 
-ACTIVE_MODEL_CHAIN = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+ACTIVE_MODEL_CHAIN = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
 
 # Load root .env if present
 if os.path.exists(ENV_FILE_PATH):
@@ -141,7 +141,7 @@ def analyze_multimodal_lecture(
     audio_path: Optional[str],
     prompt: str,
     api_key: Optional[str] = None,
-    model_name: str = "gemini-2.5-flash",
+    model_name: str = "gemini-3.5-flash-lite",
     max_retries: int = 3,
     fallback_models: Optional[List[str]] = None,
     status_callback: Optional[Callable[[str], None]] = None,
@@ -149,7 +149,7 @@ def analyze_multimodal_lecture(
 ) -> Dict[str, Any]:
     """
     Send board snapshots and classroom audio to Gemini for structured analysis.
-    Uses active fallback chain ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+    Uses active fallback chain ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
     and collects exact error details from every attempted model.
     """
     resolved_key = get_api_key(api_key)
@@ -158,16 +158,11 @@ def analyze_multimodal_lecture(
             "Missing Gemini API Key. Set GEMINI_API_KEY in environment variables or .env."
         )
 
-    # Normalize deprecated model names if passed by older clients
-    if not model_name or model_name in ("gemini-3.5-flash-lite", "gemini-1.5-flash"):
-        model_name = "gemini-2.5-flash"
+    if not model_name:
+        model_name = "gemini-3.5-flash-lite"
 
     if fallback_models is None:
         fallback_models = list(ACTIVE_MODEL_CHAIN)
-    else:
-        fallback_models = [m for m in fallback_models if m not in ("gemini-3.5-flash-lite", "gemini-1.5-flash")]
-        if not fallback_models:
-            fallback_models = list(ACTIVE_MODEL_CHAIN)
 
     model_chain = [model_name] + [m for m in fallback_models if m != model_name]
 
@@ -292,7 +287,7 @@ def _call_with_genai_sdk(
         "response_mime_type": "application/json",
         "temperature": 0.3,
     }
-    if "2.5" in model_name:
+    if any(v in model_name for v in ["2.5", "3.5", "3.8"]):
         config_kwargs["max_output_tokens"] = 65536
 
     config = types.GenerateContentConfig(**config_kwargs)
