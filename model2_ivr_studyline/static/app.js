@@ -694,7 +694,67 @@
       if (a2) { a2.play().catch(() => {}); speak("Playing diagrams and shapes explanation"); }
       return;
     }
-    if (cmd.includes("practice") || cmd.includes("generate questions")) {
+    // Download voice commands (Practice Sheet, Complete Pack, Active Tab Audio MP3 & Notes PDF)
+    if (cmd.includes("download practice") || cmd.includes("practice pdf") || cmd.includes("download worksheet")) {
+      if (window.innerWidth <= 900) setMobileSection("student");
+      if (currentPracticeData) {
+        downloadPracticePdfBtn?.click();
+      } else {
+        speak("No practice sheet is generated yet. Say generate practice questions first.");
+      }
+      return;
+    }
+    if (cmd.includes("download complete") || cmd.includes("download all") || cmd.includes("complete pdf") || cmd.includes("lecture pack")) {
+      if (window.innerWidth <= 900) setMobileSection("student");
+      document.getElementById("dlPdfAll")?.click();
+      playEarcon("snap");
+      speak("Downloading complete lecture PDF");
+      return;
+    }
+    if (cmd.includes("download summary audio") || cmd.includes("download summary mp3")) {
+      document.getElementById("dlAudio3")?.click();
+      playEarcon("snap");
+      speak("Downloading AI short summary audio");
+      return;
+    }
+    if (cmd.includes("download image audio") || cmd.includes("download diagram audio")) {
+      document.getElementById("dlAudio2")?.click();
+      playEarcon("snap");
+      speak("Downloading AI image explanation audio");
+      return;
+    }
+    if (cmd.includes("download audio") || cmd.includes("download mp3") || cmd.includes("download explanation audio") || cmd.includes("download full audio")) {
+      const activeKey = (cmd.includes("full") || cmd.includes("explanation"))
+        ? "1"
+        : (document.querySelector(".tab-btn.active")?.dataset?.tab || "3");
+      document.getElementById(`dlAudio${activeKey}`)?.click();
+      playEarcon("snap");
+      speak("Downloading AI audio explanation");
+      return;
+    }
+    if (cmd.includes("download summary pdf") || cmd.includes("download summary notes")) {
+      document.getElementById("dlPdf3")?.click();
+      playEarcon("snap");
+      speak("Downloading AI short summary PDF");
+      return;
+    }
+    if (cmd.includes("download image pdf") || cmd.includes("download diagram pdf")) {
+      document.getElementById("dlPdf2")?.click();
+      playEarcon("snap");
+      speak("Downloading AI image explanation PDF");
+      return;
+    }
+    if (cmd.includes("download pdf") || cmd.includes("download notes") || cmd.includes("download file")) {
+      const activeKey = (cmd.includes("full") || cmd.includes("explanation"))
+        ? "1"
+        : (document.querySelector(".tab-btn.active")?.dataset?.tab || "3");
+      document.getElementById(`dlPdf${activeKey}`)?.click();
+      playEarcon("snap");
+      speak("Downloading AI notes PDF");
+      return;
+    }
+
+    if (cmd.includes("practice") || cmd.includes("generate questions") || cmd.includes("generate 5")) {
       if (window.innerWidth <= 900) setMobileSection("student");
       document.getElementById("generatePracticeBtn")?.click();
       return;
@@ -798,7 +858,8 @@
       "Sight One voice commands: Say start recording to begin live audio and camera capture. " +
       "Say capture board or take photo to snap the whiteboard. " +
       "Say stop recording or finish lecture to upload and publish live. " +
-      "For students, say read summary, listen file, or explain diagram."
+      "For students, say read summary, listen file, explain diagram, generate practice questions, " +
+      "download audio, download notes, download complete PDF, or download practice sheet."
     );
   });
 
