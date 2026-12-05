@@ -715,6 +715,122 @@ audio {
   word-break: break-all;
 }
 
+.download-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.download-row a.btn {
+  text-decoration: none;
+  font-size: 0.9rem;
+  text-align: center;
+}
+
+.btn-download {
+  background: var(--teal);
+  color: #071222;
+  border-color: var(--teal);
+}
+
+.complete-pack-bar {
+  margin-top: 14px;
+}
+
+.practice-section {
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 2px solid var(--border);
+}
+
+.practice-controls {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.practice-input-row {
+  display: flex;
+  gap: 8px;
+}
+
+.practice-input-row input {
+  flex: 1;
+}
+
+.practice-actions-row {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.practice-actions-row .btn-primary {
+  flex: 1;
+}
+
+.practice-list {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.practice-card {
+  background: var(--bg);
+  border: 1.5px solid var(--border);
+  border-radius: 12px;
+  padding: 14px;
+}
+
+.practice-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.practice-card-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 800;
+  color: var(--accent);
+}
+
+.practice-options {
+  margin: 8px 0;
+  padding-left: 20px;
+  color: var(--text);
+}
+
+.practice-toggle {
+  margin-top: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+
+.practice-toggle summary {
+  cursor: pointer;
+  font-weight: 800;
+  color: var(--teal);
+}
+
+.practice-toggle p {
+  margin: 8px 0 0 0;
+  color: var(--text);
+}
+
+@media (max-width: 900px) {
+  .download-row,
+  .practice-controls {
+    grid-template-columns: 1fr;
+  }
+}
+
 @media (max-width: 900px) {
   .dashboard-grid {
     grid-template-columns: 1fr;

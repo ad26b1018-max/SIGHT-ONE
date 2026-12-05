@@ -224,6 +224,10 @@
             </div>
             <audio id="audioPlayer3" controls preload="none" src="/audio/3?v={{ version }}"></audio>
           </div>
+          <div class="download-row">
+            <a id="dlAudio3" class="btn btn-download" href="/audio/3?download=1&amp;v={{ version }}" download="SightOne_AI_Short_Summary.mp3">⬇ Download AI Audio Explanation (MP3)</a>
+            <a id="dlPdf3" class="btn btn-secondary" href="/download/pdf/3?v={{ version }}" download="SightOne_AI_Short_Summary.pdf">📄 Download AI Notes (PDF)</a>
+          </div>
           <div id="key3Content" class="content-box">{{ summary_display }}</div>
         </div>
 
@@ -236,6 +240,10 @@
             </div>
             <audio id="audioPlayer1" controls preload="none" src="/audio/1?v={{ version }}"></audio>
           </div>
+          <div class="download-row">
+            <a id="dlAudio1" class="btn btn-download" href="/audio/1?download=1&amp;v={{ version }}" download="SightOne_AI_Full_Explanation.mp3">⬇ Download AI Audio Explanation (MP3)</a>
+            <a id="dlPdf1" class="btn btn-secondary" href="/download/pdf/1?v={{ version }}" download="SightOne_AI_Full_Explanation.pdf">📄 Download AI Notes (PDF)</a>
+          </div>
           <div id="key1Content" class="content-box">{{ full_display }}</div>
         </div>
 
@@ -247,6 +255,10 @@
               <button class="btn btn-secondary" type="button" data-speak-target="key2Content" style="min-height: 36px; padding: 6px 12px; font-size: 0.85rem;">🗣️ Read Aloud</button>
             </div>
             <audio id="audioPlayer2" controls preload="none" src="/audio/2?v={{ version }}"></audio>
+          </div>
+          <div class="download-row">
+            <a id="dlAudio2" class="btn btn-download" href="/audio/2?download=1&amp;v={{ version }}" download="SightOne_AI_Image_Explanation.mp3">⬇ Download AI Audio Explanation (MP3)</a>
+            <a id="dlPdf2" class="btn btn-secondary" href="/download/pdf/2?v={{ version }}" download="SightOne_AI_Image_Explanation.pdf">📄 Download AI Notes (PDF)</a>
           </div>
           <div id="key2Content">
             {% set diagrams = lesson.get('spatial_diagrams', []) %}
@@ -269,6 +281,57 @@
               <div class="content-box">No whiteboard shapes, diagrams, graphs, or images were extracted for this lecture.</div>
             {% endif %}
           </div>
+        </div>
+
+        <div class="complete-pack-bar">
+          <a id="dlPdfAll" class="btn btn-primary" href="/download/pdf/all?v={{ version }}" download="SightOne_Complete_Lecture_Pack.pdf" style="text-decoration: none;">
+            📦 Download Complete Lecture PDF
+          </a>
+        </div>
+
+        <!-- ============================================================== -->
+        <!-- AI PRACTICE QUESTIONS SECTION                                  -->
+        <!-- ============================================================== -->
+        <div class="practice-section" aria-labelledby="practiceHeading">
+          <h3 id="practiceHeading" class="card-title" style="font-size: 1.16rem;">📝 Practice Similar Questions</h3>
+          <p class="card-desc" style="margin-bottom: 12px;">
+            Generate 5 AI practice questions on the current lecture topic with hints, step-by-step solutions, read-aloud support, and PDF export.
+          </p>
+
+          <div class="practice-controls">
+            <div class="form-group" style="margin-bottom: 0;">
+              <label for="practiceDifficulty">🎯 Difficulty</label>
+              <select id="practiceDifficulty">
+                <option value="Easy">Easy</option>
+                <option value="Medium" selected>Medium</option>
+                <option value="Hard">Hard</option>
+              </select>
+            </div>
+            <div class="form-group" style="margin-bottom: 0;">
+              <label for="practiceType">📋 Format</label>
+              <select id="practiceType">
+                <option value="Mixed" selected>Mixed</option>
+                <option value="MCQ">MCQ</option>
+                <option value="Short Answer">Short Answer</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="form-group" style="margin-top: 10px;">
+            <label for="practiceCustomInput">💬 Custom Student Request (Optional — Type or Speak)</label>
+            <div class="practice-input-row">
+              <input id="practiceCustomInput" type="text" placeholder="e.g., Focus on numerical problems or real-world examples..." />
+              <button id="dictatePracticeBtn" class="btn btn-secondary" type="button" title="Dictate custom practice request by voice">🎤 Speak</button>
+            </div>
+          </div>
+
+          <div class="practice-actions-row">
+            <button id="generatePracticeBtn" class="btn btn-primary" type="button">✨ Generate 5 Practice Questions</button>
+            <button id="downloadPracticePdfBtn" class="btn btn-secondary hidden" type="button">📄 Download Practice Sheet (PDF)</button>
+          </div>
+
+          <div id="practiceStatusAlert" class="alert hidden" role="status" aria-live="polite"></div>
+          <div id="practiceQuestionsList" class="practice-list"></div>
         </div>
 
         <div class="ivr-footer">

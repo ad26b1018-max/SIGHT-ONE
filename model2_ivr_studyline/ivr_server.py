@@ -15,9 +15,10 @@ import os
 import sys
 import json
 import re
+import io
 import time
 import tempfile
-from typing import List
+from typing import List, Dict, Any
 from xml.sax.saxutils import escape
 from flask import (
     Flask,
@@ -46,6 +47,7 @@ except Exception:
 from shared.gemini_client import analyze_multimodal_lecture, get_api_key, clean_audio_mime
 from shared.spatial_descriptor import get_multimodal_analysis_prompt
 from shared.edge_tts_engine import synthesize_speech, DEFAULT_VOICE
+from model1_classroom_studio.pdf_generator import AccessiblePDF, sanitize_pdf_text
 
 # Read API key safely from environment variables (never hardcoded)
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
@@ -57,15 +59,29 @@ app = Flask(
 )
 app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024  # 100 MB max upload
 
-# Default lesson data path
+# Default lesson data paths
 LESSON_DATA_PATH = os.path.join(IVR_DIR, "lesson_data.json")
 SAMPLE_DATA_PATH = os.path.join(IVR_DIR, "sample_data", "sample_lesson_data.json")
+PRACTICE_DATA_PATH = os.path.join(IVR_DIR, "practice_questions.json")
 STATIC_DIR = os.path.join(IVR_DIR, "static")
 
 AUDIO_KEY_FILES = {
     "1": "dialpad1_explanation.mp3",
     "2": "dialpad2_diagrams.mp3",
     "3": "dialpad3_summary.mp3",
+}
+
+AUDIO_DOWNLOAD_NAMES = {
+    "1": "SightOne_AI_Full_Explanation.mp3",
+    "2": "SightOne_AI_Image_Explanation.mp3",
+    "3": "SightOne_AI_Short_Summary.mp3",
+}
+
+PDF_DOWNLOAD_NAMES = {
+    "1": "SightOne_AI_Full_Explanation.pdf",
+    "2": "SightOne_AI_Image_Explanation.pdf",
+    "3": "SightOne_AI_Short_Summary.pdf",
+    "all": "SightOne_Complete_Lecture_Pack.pdf",
 }
 
 def sanitize_twiml(text: str) -> str:
@@ -371,26 +387,375 @@ def upload_lecture():
             "error": str(e),
         }), 500
 
+def _pdf_to_bytes(pdf: AccessiblePDF) -> bytes:
+    """Convert an AccessiblePDF instance safely into raw PDF bytes."""
+    raw = pdf.output(dest="S")
+    return raw.encode("latin-1") if isinstance(raw, str) else bytes(raw)
+
+def _add_pdf_diagrams(pdf: AccessiblePDF, diagrams: List[Dict[str, Any]]):
+    pdf.set_font("Arial", "B", 14)
+    pdf.set_text_color(180, 50, 0)
+    pdf.cell(0, 8, "Shapes, Diagrams, Graphs & Visual Walkthroughs", 0, 1)
+    pdf.ln(2)
+    if not diagrams:
+        pdf.set_font("Arial", "", 11)
+        pdf.set_text_color(40, 40, 40)
+        pdf.multi_cell(0, 6, "No visual diagrams or graphs were recorded for this lecture.")
+        pdf.ln(4)
+        return
+    for idx, d in enumerate(diagrams, 1):
+        fig_type = sanitize_pdf_text(d.get("figure_type", "Figure"))
+        d_name = sanitize_pdf_text(d.get("diagram_name", f"Diagram {idx}"))
+        d_overview = sanitize_pdf_text(d.get("spatial_overview", ""))
+        d_steps = d.get("clock_step_by_step", [])
+        d_tactile = sanitize_pdf_text(d.get("tactile_mental_walkthrough", ""))
+
+        pdf.set_font("Arial", "B", 12)
+        pdf.set_text_color(20, 20, 20)
+        pdf.multi_cell(0, 6, f"{fig_type} {idx}: {d_name}")
+        if d_overview:
+            pdf.set_font("Arial", "I", 10)
+            pdf.set_text_color(60, 60, 60)
+            pdf.multi_cell(0, 5, f"Overall Layout: {d_overview}")
+            pdf.ln(1)
+        if d_steps:
+            pdf.set_font("Arial", "B", 10)
+            pdf.set_text_color(40, 40, 40)
+            pdf.cell(0, 5, "Clock-Face Spatial Positions:", 0, 1)
+            pdf.set_font("Arial", "", 10)
+            for step in d_steps:
+                pdf.multi_cell(0, 5, f"  * {sanitize_pdf_text(step)}")
+        if d_tactile:
+            pdf.set_font("Arial", "I", 10)
+            pdf.set_text_color(0, 102, 102)
+            pdf.multi_cell(0, 5, f"Tactile Tracing Guide: {d_tactile}")
+        pdf.ln(4)
+
+def _add_pdf_formulas(pdf: AccessiblePDF, formulas: List[Dict[str, Any]]):
+    if not formulas:
+        return
+    pdf.set_font("Arial", "B", 14)
+    pdf.set_text_color(0, 102, 153)
+    pdf.cell(0, 8, "Spoken Formulas & Definitions", 0, 1)
+    pdf.ln(2)
+    for idx, f_item in enumerate(formulas, 1):
+        concept = sanitize_pdf_text(f_item.get("concept_name", f"Concept {idx}"))
+        written = sanitize_pdf_text(f_item.get("written_notation", ""))
+        spoken = sanitize_pdf_text(f_item.get("spoken_accessible_form", ""))
+        vars_list = f_item.get("variable_breakdown", [])
+        pdf.set_font("Arial", "B", 11)
+        pdf.set_text_color(20, 20, 20)
+        pdf.multi_cell(0, 6, f"{concept}: {written}" if written else concept)
+        if spoken:
+            pdf.set_font("Arial", "I", 10)
+            pdf.set_text_color(0, 100, 0)
+            pdf.multi_cell(0, 5, f'Spoken Form: "{spoken}"')
+        if vars_list:
+            pdf.set_font("Arial", "", 9)
+            pdf.set_text_color(60, 60, 60)
+            for v in vars_list:
+                pdf.multi_cell(0, 4, f"  - {sanitize_pdf_text(v)}")
+        pdf.ln(3)
+
+def _render_lesson_pdf_bytes(lesson: dict, key_id: str) -> bytes:
+    """Build accessible PDF bytes for Key 1 (Full), Key 2 (Images), Key 3 (Summary), or 'all'."""
+    pdf = AccessiblePDF()
+    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.add_page()
+
+    title = sanitize_pdf_text(lesson.get("lesson_title", "Classroom Lecture Notes"))
+    subject = sanitize_pdf_text(lesson.get("subject_area", "General"))
+    summary_short = sanitize_pdf_text(lesson.get("two_sentence_summary", ""))
+    summary_3_5 = sanitize_pdf_text(lesson.get("lecture_summary_3_to_5_min", ""))
+    full_script = sanitize_pdf_text(lesson.get("complete_audio_tutor_script", ""))
+
+    section_labels = {
+        "1": "AI Full Lecture Explanation (Uncapped Blind-Accessible Guide)",
+        "2": "AI Visual Guide: Shapes, Diagrams, Graphs & Whiteboard Images",
+        "3": "AI Short Lecture Summary (3 to 5 Minute Review)",
+        "all": "Complete Lecture Study Pack (Summary + Visuals + Full Explanation)",
+    }
+
+    pdf.set_font("Arial", "B", 17)
+    pdf.set_text_color(10, 25, 47)
+    pdf.multi_cell(0, 9, title)
+    pdf.set_font("Arial", "I", 11)
+    pdf.set_text_color(80, 80, 80)
+    pdf.multi_cell(0, 6, f"Subject: {subject} | Section: {section_labels.get(key_id, '')}")
+    pdf.ln(4)
+
+    if key_id in ("3", "all"):
+        pdf.set_fill_color(240, 244, 248)
+        pdf.set_font("Arial", "B", 13)
+        pdf.set_text_color(0, 51, 102)
+        pdf.cell(0, 8, "AI Short Summary (Key 3)", 0, 1, "L", fill=True)
+        pdf.set_font("Arial", "", 11)
+        pdf.set_text_color(30, 30, 30)
+        if summary_short:
+            pdf.multi_cell(0, 6, summary_short, fill=True)
+        if summary_3_5 and summary_3_5 != summary_short:
+            pdf.ln(2)
+            pdf.multi_cell(0, 6, summary_3_5, fill=True)
+        pdf.ln(6)
+
+    if key_id in ("2", "all"):
+        _add_pdf_diagrams(pdf, lesson.get("spatial_diagrams", []))
+
+    if key_id in ("1", "all"):
+        pdf.set_font("Arial", "B", 14)
+        pdf.set_text_color(10, 25, 47)
+        pdf.cell(0, 8, "AI Full Lecture Explanation (Key 1)", 0, 1)
+        pdf.ln(2)
+        pdf.set_font("Arial", "", 11)
+        pdf.set_text_color(30, 30, 30)
+        pdf.multi_cell(0, 6, full_script or summary_3_5 or summary_short or "No full explanation available.")
+        pdf.ln(5)
+        _add_pdf_formulas(pdf, lesson.get("formulas_and_definitions", []))
+
+    if key_id == "all":
+        quiz = lesson.get("quiz_questions", [])
+        if quiz:
+            pdf.set_font("Arial", "B", 14)
+            pdf.set_text_color(128, 0, 128)
+            pdf.cell(0, 8, "Review & Comprehension Questions", 0, 1)
+            pdf.ln(2)
+            for idx, q in enumerate(quiz, 1):
+                pdf.set_font("Arial", "B", 10)
+                pdf.set_text_color(20, 20, 20)
+                pdf.multi_cell(0, 5, f"Q{idx}: {sanitize_pdf_text(q.get('question', ''))}")
+                pdf.set_font("Arial", "", 9)
+                for opt in q.get("options", []):
+                    pdf.multi_cell(0, 4, f"  {sanitize_pdf_text(opt)}")
+                pdf.set_font("Arial", "I", 9)
+                pdf.set_text_color(0, 102, 0)
+                pdf.multi_cell(0, 4, f"Answer: {sanitize_pdf_text(q.get('correct_answer', ''))}")
+                if q.get("audio_explanation"):
+                    pdf.multi_cell(0, 4, f"Explanation: {sanitize_pdf_text(q.get('audio_explanation', ''))}")
+                pdf.ln(3)
+
+    return _pdf_to_bytes(pdf)
+
+def _render_practice_pdf_bytes(practice_data: dict) -> bytes:
+    """Build accessible PDF practice worksheet with hints and step-by-step solutions."""
+    pdf = AccessiblePDF()
+    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.add_page()
+
+    topic = sanitize_pdf_text(practice_data.get("topic", "Sight One Practice Sheet"))
+    diff = sanitize_pdf_text(practice_data.get("difficulty", "Medium"))
+    q_type = sanitize_pdf_text(practice_data.get("question_type", "Mixed"))
+
+    pdf.set_font("Arial", "B", 17)
+    pdf.set_text_color(10, 25, 47)
+    pdf.multi_cell(0, 9, f"Practice Questions: {topic}")
+    pdf.set_font("Arial", "I", 11)
+    pdf.set_text_color(80, 80, 80)
+    pdf.cell(0, 6, f"Difficulty: {diff} | Question Format: {q_type}", 0, 1)
+    pdf.ln(5)
+
+    questions = practice_data.get("questions", [])
+    if not questions:
+        pdf.set_font("Arial", "", 11)
+        pdf.multi_cell(0, 6, "No practice questions available yet. Generate practice questions first.")
+        return _pdf_to_bytes(pdf)
+
+    for idx, q in enumerate(questions, 1):
+        q_num = q.get("number", idx)
+        fmt = sanitize_pdf_text(q.get("type", ""))
+        q_text = sanitize_pdf_text(q.get("question", ""))
+        options = q.get("options") or []
+        hint = sanitize_pdf_text(q.get("hint", ""))
+        ans = sanitize_pdf_text(q.get("step_by_step_answer", ""))
+
+        pdf.set_font("Arial", "B", 11)
+        pdf.set_text_color(20, 20, 20)
+        header_tag = f" ({fmt})" if fmt else ""
+        pdf.multi_cell(0, 6, f"Question {q_num}{header_tag}: {q_text}")
+
+        if options:
+            pdf.set_font("Arial", "", 10)
+            pdf.set_text_color(40, 40, 40)
+            for opt in options:
+                pdf.multi_cell(0, 5, f"   {sanitize_pdf_text(opt)}")
+
+        if hint:
+            pdf.set_font("Arial", "I", 10)
+            pdf.set_text_color(0, 102, 153)
+            pdf.multi_cell(0, 5, f"Hint: {hint}")
+
+        if ans:
+            pdf.set_font("Arial", "", 10)
+            pdf.set_text_color(0, 102, 0)
+            pdf.multi_cell(0, 5, f"Step-by-Step Solution: {ans}")
+
+        pdf.ln(4)
+
+    return _pdf_to_bytes(pdf)
+
 @app.route("/audio/<key_id>", methods=["GET"])
 def serve_dialpad_audio(key_id: str):
-    """Serve synthesized MP3 audio for Student View Key 1, 2, or 3 (synthesizing on-demand if missing)."""
-    filename = AUDIO_KEY_FILES.get(str(key_id))
+    """Serve AI-generated TTS explanation MP3 for Keys 1, 2, or 3 (supports ?download=1)."""
+    key_str = str(key_id)
+    filename = AUDIO_KEY_FILES.get(key_str)
     if not filename:
         return jsonify({"error": "Invalid audio key. Use 1, 2, or 3."}), 404
 
     audio_path = os.path.join(IVR_DIR, filename)
-    if not os.path.exists(audio_path) or os.path.getsize(audio_path) == 0:
+    needs_regen = (not os.path.exists(audio_path)) or (os.path.getsize(audio_path) == 0)
+    if not needs_regen and os.path.exists(LESSON_DATA_PATH):
+        if os.path.getmtime(LESSON_DATA_PATH) > os.path.getmtime(audio_path):
+            needs_regen = True
+
+    if needs_regen:
         lesson = load_current_lesson()
         text_map = {
             "1": format_dialpad1_explanation(lesson, include_nav_footer=False),
             "2": format_dialpad2_visuals(lesson, include_nav_footer=False),
             "3": format_dialpad3_summary(lesson, include_nav_footer=False),
         }
-        ok = synthesize_speech(text_map[str(key_id)], audio_path, voice=DEFAULT_VOICE, rate="+15%")
+        ok = synthesize_speech(text_map[key_str], audio_path, voice=DEFAULT_VOICE, rate="+15%")
         if not ok or not os.path.exists(audio_path):
             return jsonify({"error": "Audio synthesis is temporarily unavailable."}), 503
 
-    response = send_file(audio_path, mimetype="audio/mpeg", as_attachment=False)
+    download_flag = request.args.get("download", "").lower() in ("1", "true", "yes")
+    download_name = AUDIO_DOWNLOAD_NAMES[key_str]
+    response = send_file(
+        audio_path,
+        mimetype="audio/mpeg",
+        as_attachment=download_flag,
+        download_name=download_name,
+    )
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    return response
+
+@app.route("/download/pdf/<key_id>", methods=["GET"])
+def download_lesson_pdf(key_id: str):
+    """Download clean AI-generated study PDF for Key 1, Key 2, Key 3, or Complete Lecture ('all')."""
+    key_str = str(key_id).lower()
+    download_name = PDF_DOWNLOAD_NAMES.get(key_str)
+    if not download_name:
+        return jsonify({"error": "Invalid PDF key. Use 1, 2, 3, or all."}), 404
+
+    lesson = load_current_lesson()
+    pdf_bytes = _render_lesson_pdf_bytes(lesson, key_str)
+    response = send_file(
+        io.BytesIO(pdf_bytes),
+        mimetype="application/pdf",
+        as_attachment=True,
+        download_name=download_name,
+    )
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    return response
+
+@app.route("/practice", methods=["POST"])
+def generate_practice_questions():
+    """Generate 5 similar blind-accessible practice questions with hints & step-by-step answers."""
+    payload = request.get_json(silent=True) or request.form or {}
+    difficulty = (payload.get("difficulty") or "Medium").strip()
+    question_type = (payload.get("question_type") or "Mixed").strip()
+    custom_request = (payload.get("custom_request") or "").strip()
+    model_name = (payload.get("model_name") or "gemini-3.5-flash-lite").strip()
+
+    api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or get_api_key()
+    if not api_key:
+        return jsonify({
+            "success": False,
+            "error": "Missing GEMINI_API_KEY environment variable on the server."
+        }), 500
+
+    lesson = load_current_lesson()
+    title = lesson.get("lesson_title", "Classroom Lecture")
+    subject = lesson.get("subject_area", "General")
+    summary = lesson.get("lecture_summary_3_to_5_min") or lesson.get("two_sentence_summary") or ""
+    explanation = (lesson.get("complete_audio_tutor_script") or "")[:6000]
+    formulas = json.dumps(lesson.get("formulas_and_definitions", []), ensure_ascii=False)
+
+    custom_block = f"\nCustom student request: {custom_request}" if custom_request else ""
+
+    practice_prompt = f"""You are "Sight One", an accessible STEM & academic tutor for visually impaired and blind students.
+
+Active Lecture Context:
+- Topic: {title} ({subject})
+- Summary: {summary}
+- Key Formulas: {formulas}
+- Lecture Explanation Excerpt: {explanation}
+
+Task:
+Generate EXACTLY 5 similar practice questions based on this lecture.
+- Difficulty level: {difficulty}
+- Question format: {question_type} (if Mixed, include a mix of MCQ and Short Answer questions)
+- Accessibility rule: ZERO visual references ("look at", "shown above"). Read all mathematical expressions clearly in spoken words (e.g. "x squared", "fraction numerator a over denominator b").{custom_block}
+
+Return strictly valid JSON with this exact structure:
+{{
+  "topic": "{title}",
+  "difficulty": "{difficulty}",
+  "question_type": "{question_type}",
+  "questions": [
+    {{
+      "number": 1,
+      "type": "MCQ or Short Answer",
+      "question": "Clear, complete question text",
+      "options": ["A) ...", "B) ...", "C) ...", "D) ..."],
+      "hint": "Helpful conceptual hint without giving away the answer",
+      "step_by_step_answer": "Full step-by-step accessible walkthrough leading clearly to the final answer."
+    }}
+  ]
+}}
+Note: For Short Answer questions, set "options" to an empty list [].
+"""
+
+    try:
+        practice_data = analyze_multimodal_lecture(
+            image_paths=[],
+            audio_path=None,
+            prompt=practice_prompt,
+            api_key=api_key,
+            model_name=model_name,
+            fallback_models=["gemini-3.5-flash-lite", "gemini-3.8-flash"],
+        )
+
+        questions = practice_data.get("questions") or []
+        practice_data.setdefault("topic", title)
+        practice_data.setdefault("difficulty", difficulty)
+        practice_data.setdefault("question_type", question_type)
+        practice_data["questions"] = questions[:5]
+
+        tmp_practice = f"{PRACTICE_DATA_PATH}.tmp"
+        with open(tmp_practice, "w", encoding="utf-8") as f:
+            json.dump(practice_data, f, indent=2, ensure_ascii=False)
+        os.replace(tmp_practice, PRACTICE_DATA_PATH)
+
+        return jsonify({"success": True, "practice": practice_data}), 200
+    except Exception as e:
+        print(f"[Practice Error] {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+@app.route("/download/practice-pdf", methods=["GET", "POST"])
+def download_practice_pdf():
+    """Download the generated practice questions worksheet as an accessible PDF."""
+    practice_data = None
+    if request.method == "POST":
+        practice_data = request.get_json(silent=True)
+
+    if not practice_data:
+        if os.path.exists(PRACTICE_DATA_PATH):
+            try:
+                with open(PRACTICE_DATA_PATH, "r", encoding="utf-8") as f:
+                    practice_data = json.load(f)
+            except Exception:
+                practice_data = None
+
+    if not practice_data or not practice_data.get("questions"):
+        return jsonify({"error": "No practice questions generated yet. Generate 5 questions first."}), 400
+
+    pdf_bytes = _render_practice_pdf_bytes(practice_data)
+    response = send_file(
+        io.BytesIO(pdf_bytes),
+        mimetype="application/pdf",
+        as_attachment=True,
+        download_name="SightOne_Practice_Sheet.pdf",
+    )
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     return response
 

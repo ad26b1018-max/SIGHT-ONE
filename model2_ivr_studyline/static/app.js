@@ -594,10 +594,24 @@
     }
   }
 
+  let isDictatingPractice = false;
+
   function handleVoicePhrase(raw) {
     if (!raw || isSpeakingFeedback) return;
     const trimmed = raw.trim();
     const lower = trimmed.toLowerCase();
+
+    if (isDictatingPractice) {
+      isDictatingPractice = false;
+      const customInp = document.getElementById("practiceCustomInput");
+      const dictateBtn = document.getElementById("dictatePracticeBtn");
+      if (customInp) customInp.value = trimmed;
+      if (dictateBtn) dictateBtn.textContent = "🎤 Speak";
+      if (voiceBox) voiceBox.textContent = `📝 Practice Request Captured: "${trimmed}"`;
+      speak("Captured practice request. Tap generate or say generate practice questions.");
+      return;
+    }
+
     const hasWake = WAKE_REGEX.test(lower);
 
     if (requireWakeWord && !hasWake) return;
@@ -678,6 +692,11 @@
       activateTab("2");
       const a2 = document.getElementById("audioPlayer2");
       if (a2) { a2.play().catch(() => {}); speak("Playing diagrams and shapes explanation"); }
+      return;
+    }
+    if (cmd.includes("practice") || cmd.includes("generate questions")) {
+      if (window.innerWidth <= 900) setMobileSection("student");
+      document.getElementById("generatePracticeBtn")?.click();
       return;
     }
     if (cmd.includes("retry")) {
@@ -933,7 +952,179 @@
     if (audio1) { audio1.src = `/audio/1?v=${ts}`; audio1.load(); }
     if (audio2) { audio2.src = `/audio/2?v=${ts}`; audio2.load(); }
     if (audio3) { audio3.src = `/audio/3?v=${ts}`; audio3.load(); }
+
+    // Update AI Audio & PDF download links with fresh version query
+    const dlMap = {
+      dlAudio1: `/audio/1?download=1&v=${ts}`,
+      dlAudio2: `/audio/2?download=1&v=${ts}`,
+      dlAudio3: `/audio/3?download=1&v=${ts}`,
+      dlPdf1: `/download/pdf/1?v=${ts}`,
+      dlPdf2: `/download/pdf/2?v=${ts}`,
+      dlPdf3: `/download/pdf/3?v=${ts}`,
+      dlPdfAll: `/download/pdf/all?v=${ts}`
+    };
+    Object.entries(dlMap).forEach(([id, href]) => {
+      const el = document.getElementById(id);
+      if (el) el.setAttribute("href", href);
+    });
   }
+
+  // =========================================================================
+  // 8. AI PRACTICE QUESTIONS SECTION (STUDENT VIEW)
+  // =========================================================================
+  const generatePracticeBtn = document.getElementById("generatePracticeBtn");
+  const downloadPracticePdfBtn = document.getElementById("downloadPracticePdfBtn");
+  const dictatePracticeBtn = document.getElementById("dictatePracticeBtn");
+  const practiceStatusAlert = document.getElementById("practiceStatusAlert");
+  const practiceQuestionsList = document.getElementById("practiceQuestionsList");
+  let currentPracticeData = null;
+
+  dictatePracticeBtn?.addEventListener("click", () => {
+    if (!SpeechRecognition) {
+      speak("Voice dictation requires Chrome or Edge. Please type your request.");
+      return;
+    }
+    isDictatingPractice = true;
+    dictatePracticeBtn.textContent = "👂 Listening...";
+    if (!voiceListening) startVoiceRecognition(false);
+    speak("Speak your practice question request now");
+  });
+
+  function renderPracticeQuestions(practiceData) {
+    if (!practiceQuestionsList) return;
+    const questions = Array.isArray(practiceData?.questions) ? practiceData.questions : [];
+    if (questions.length === 0) {
+      practiceQuestionsList.innerHTML = '<div class="content-box">No practice questions were returned. Please try again.</div>';
+      downloadPracticePdfBtn?.classList.add("hidden");
+      return;
+    }
+
+    practiceQuestionsList.innerHTML = questions
+      .map((q, idx) => {
+        const qNum = q.number || idx + 1;
+        const qType = q.type || "Question";
+        const options = Array.isArray(q.options) && q.options.length > 0
+          ? `<ul class="practice-options">${q.options.map((o) => `<li>${escapeHtml(o)}</li>`).join("")}</ul>`
+          : "";
+        const hint = q.hint || "Think back to the core definitions and relationships from the lecture.";
+        const ans = q.step_by_step_answer || "";
+        return `
+          <div class="practice-card">
+            <div class="practice-card-head">
+              <h4 class="practice-card-title">Question ${qNum} (${escapeHtml(qType)})</h4>
+              <button class="btn btn-secondary practice-speak-btn" type="button" data-q-index="${idx}" style="min-height: 36px; padding: 6px 12px; font-size: 0.85rem;">
+                🔊 Read Question &amp; Answer Aloud
+              </button>
+            </div>
+            <div>${escapeHtml(q.question || "")}</div>
+            ${options}
+            <details class="practice-toggle">
+              <summary>💡 Show / Hide Hint</summary>
+              <p>${escapeHtml(hint)}</p>
+            </details>
+            <details class="practice-toggle">
+              <summary>✅ Show / Hide Answer (Step-by-Step)</summary>
+              <p>${escapeHtml(ans)}</p>
+            </details>
+          </div>
+        `;
+      })
+      .join("");
+
+    practiceQuestionsList.querySelectorAll(".practice-speak-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = parseInt(btn.getAttribute("data-q-index") || "0", 10);
+        const item = questions[idx];
+        if (!item) return;
+        const optSpeech = Array.isArray(item.options) && item.options.length > 0
+          ? ` Options are: ${item.options.join(". ")}.`
+          : "";
+        const fullReadout =
+          `Question ${item.number || idx + 1}: ${item.question || ""}.` +
+          optSpeech +
+          ` Hint: ${item.hint || ""}.` +
+          ` Step-by-step answer: ${item.step_by_step_answer || ""}.`;
+        speak(fullReadout);
+      });
+    });
+
+    downloadPracticePdfBtn?.classList.remove("hidden");
+  }
+
+  generatePracticeBtn?.addEventListener("click", async () => {
+    const difficulty = document.getElementById("practiceDifficulty")?.value || "Medium";
+    const questionType = document.getElementById("practiceType")?.value || "Mixed";
+    const customRequest = document.getElementById("practiceCustomInput")?.value?.trim() || "";
+    const modelChoice = document.getElementById("modelSelectInput")?.value || "gemini-3.5-flash-lite";
+
+    generatePracticeBtn.disabled = true;
+    generatePracticeBtn.textContent = "⏳ Generating 5 Practice Questions...";
+    practiceStatusAlert.className = "alert alert-info";
+    practiceStatusAlert.textContent = "🤖 Generating 5 accessible practice questions with hints & solutions...";
+    practiceStatusAlert.classList.remove("hidden");
+    speak("Generating 5 practice questions, please wait");
+
+    try {
+      const res = await fetch("/practice", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          difficulty,
+          question_type: questionType,
+          custom_request: customRequest,
+          model_name: modelChoice
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Could not generate practice questions.");
+      }
+
+      currentPracticeData = data.practice;
+      renderPracticeQuestions(currentPracticeData);
+      playEarcon("success");
+      speak("5 practice questions are ready");
+      practiceStatusAlert.className = "alert alert-success";
+      practiceStatusAlert.textContent = `✅ Generated 5 ${escapeHtml(difficulty)} (${escapeHtml(questionType)}) practice questions!`;
+    } catch (err) {
+      playEarcon("error");
+      practiceStatusAlert.className = "alert alert-error";
+      practiceStatusAlert.textContent = `❌ Practice generation failed: ${err.message}`;
+      speak("Practice generation failed. Please try again.");
+    } finally {
+      generatePracticeBtn.disabled = false;
+      generatePracticeBtn.textContent = "✨ Generate 5 Practice Questions";
+    }
+  });
+
+  downloadPracticePdfBtn?.addEventListener("click", async () => {
+    if (!currentPracticeData) return;
+    downloadPracticePdfBtn.disabled = true;
+    try {
+      const res = await fetch("/download/practice-pdf", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(currentPracticeData)
+      });
+      if (!res.ok) throw new Error("Failed to build practice PDF.");
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "SightOne_Practice_Sheet.pdf";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      speak("Downloaded practice sheet PDF");
+    } catch (err) {
+      practiceStatusAlert.className = "alert alert-error";
+      practiceStatusAlert.textContent = `❌ PDF download error: ${err.message}`;
+      practiceStatusAlert.classList.remove("hidden");
+    } finally {
+      downloadPracticePdfBtn.disabled = false;
+    }
+  });
 
   const uploadForm = document.getElementById("teacherUploadForm");
   const submitBtn = document.getElementById("uploadSubmitBtn");
