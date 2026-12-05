@@ -592,6 +592,33 @@ def _render_practice_pdf_bytes(practice_data: dict) -> bytes:
 
     return _pdf_to_bytes(pdf)
 
+def _format_practice_speech(practice_data: dict) -> str:
+    """Format generated practice questions, options, hints, and solutions into clear speech."""
+    topic = (practice_data.get("topic") or "Sight One Practice Questions").strip()
+    diff = (practice_data.get("difficulty") or "Medium").strip()
+    q_type = (practice_data.get("question_type") or "Mixed").strip()
+    questions = practice_data.get("questions") or []
+
+    parts = [f"Sight One Practice Questions for {topic}. Difficulty: {diff}. Format: {q_type}."]
+    for idx, q in enumerate(questions, 1):
+        q_num = q.get("number", idx)
+        fmt = (q.get("type") or "").strip()
+        q_text = (q.get("question") or "").strip()
+        options = q.get("options") or []
+        hint = (q.get("hint") or "").strip()
+        ans = (q.get("step_by_step_answer") or "").strip()
+
+        fmt_label = f", {fmt}" if fmt else ""
+        parts.append(f"Question {q_num}{fmt_label}: {q_text}")
+        if options:
+            parts.append("Options are: " + ". ".join(str(opt).strip() for opt in options if opt) + ".")
+        if hint:
+            parts.append(f"Hint: {hint}")
+        if ans:
+            parts.append(f"Step-by-step solution: {ans}")
+
+    return " ".join(p for p in parts if p)
+
 @app.route("/audio/<key_id>", methods=["GET"])
 def serve_dialpad_audio(key_id: str):
     """Serve AI-generated TTS explanation MP3 for Keys 1, 2, or 3 (supports ?download=1)."""
@@ -731,21 +758,21 @@ Note: For Short Answer questions, set "options" to an empty list [].
         print(f"[Practice Error] {e}")
         return jsonify({"success": False, "error": str(e)}), 500
 
+def _load_practice_payload():
+    """Load practice questions from POST JSON body or saved practice_questions.json."""
+    practice_data = request.get_json(silent=True) if request.method == "POST" else None
+    if not practice_data and os.path.exists(PRACTICE_DATA_PATH):
+        try:
+            with open(PRACTICE_DATA_PATH, "r", encoding="utf-8") as f:
+                practice_data = json.load(f)
+        except Exception:
+            practice_data = None
+    return practice_data
+
 @app.route("/download/practice-pdf", methods=["GET", "POST"])
 def download_practice_pdf():
     """Download the generated practice questions worksheet as an accessible PDF."""
-    practice_data = None
-    if request.method == "POST":
-        practice_data = request.get_json(silent=True)
-
-    if not practice_data:
-        if os.path.exists(PRACTICE_DATA_PATH):
-            try:
-                with open(PRACTICE_DATA_PATH, "r", encoding="utf-8") as f:
-                    practice_data = json.load(f)
-            except Exception:
-                practice_data = None
-
+    practice_data = _load_practice_payload()
     if not practice_data or not practice_data.get("questions"):
         return jsonify({"error": "No practice questions generated yet. Generate 5 questions first."}), 400
 
@@ -755,6 +782,31 @@ def download_practice_pdf():
         mimetype="application/pdf",
         as_attachment=True,
         download_name="SightOne_Practice_Sheet.pdf",
+    )
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    return response
+
+@app.route("/download/practice-mp3", methods=["GET", "POST"])
+def download_practice_mp3():
+    """Download the generated practice questions, hints, and solutions as an MP3 audio file."""
+    practice_data = _load_practice_payload()
+    if not practice_data or not practice_data.get("questions"):
+        return jsonify({"error": "No practice questions generated yet. Generate 5 questions first."}), 400
+
+    spoken_text = _format_practice_speech(practice_data)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        mp3_path = os.path.join(tmpdir, "practice_questions.mp3")
+        ok = synthesize_speech(spoken_text, mp3_path, voice=DEFAULT_VOICE, rate="+15%")
+        if not ok or not os.path.exists(mp3_path):
+            return jsonify({"error": "Audio synthesis is temporarily unavailable."}), 503
+        with open(mp3_path, "rb") as f:
+            mp3_bytes = f.read()
+
+    response = send_file(
+        io.BytesIO(mp3_bytes),
+        mimetype="audio/mpeg",
+        as_attachment=True,
+        download_name="SightOne_Practice_Questions.mp3",
     )
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     return response

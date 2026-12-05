@@ -137,6 +137,28 @@
     }
   }
 
+  function speakSequence(parts, rate = 1.05) {
+    if (!("speechSynthesis" in window) || !Array.isArray(parts) || parts.length === 0) return;
+    try {
+      window.speechSynthesis.cancel();
+      const cleanParts = parts.map((p) => String(p || "").trim()).filter(Boolean);
+      if (cleanParts.length === 0) return;
+      isSpeakingFeedback = true;
+      cleanParts.forEach((txt, idx) => {
+        const utter = new SpeechSynthesisUtterance(txt);
+        utter.rate = rate;
+        utter.lang = "en-US";
+        if (idx === cleanParts.length - 1) {
+          utter.onend = () => { setTimeout(() => { isSpeakingFeedback = false; }, 450); };
+          utter.onerror = () => { isSpeakingFeedback = false; };
+        }
+        window.speechSynthesis.speak(utter);
+      });
+    } catch (e) {
+      isSpeakingFeedback = false;
+    }
+  }
+
   // =========================================================================
   // 4. LIVE CAMERA + MIC STUDIO (getUserMedia + MediaRecorder + Auto-Capture)
   // =========================================================================
@@ -597,9 +619,22 @@
   let isDictatingPractice = false;
 
   function handleVoicePhrase(raw) {
-    if (!raw || isSpeakingFeedback) return;
+    if (!raw) return;
     const trimmed = raw.trim();
     const lower = trimmed.toLowerCase();
+
+    // Always allow explicit stop-reading / silence commands even mid-playback
+    if (
+      lower.includes("stop audio") ||
+      lower.includes("pause audio") ||
+      lower.includes("stop reading") ||
+      lower === "silence"
+    ) {
+      document.getElementById("stopSpeechBtn")?.click();
+      return;
+    }
+
+    if (isSpeakingFeedback) return;
 
     if (isDictatingPractice) {
       isDictatingPractice = false;
@@ -694,10 +729,29 @@
       if (a2) { a2.play().catch(() => {}); speak("Playing diagrams and shapes explanation"); }
       return;
     }
-    // Download voice commands (Practice Sheet, Complete Pack, Active Tab Audio MP3 & Notes PDF)
+    // Download voice commands (Practice MP3 & PDF, Complete Pack, Active Tab Audio MP3 & Notes PDF)
+    if (
+      cmd.includes("download question mp3") ||
+      cmd.includes("download questions mp3") ||
+      cmd.includes("download generated question mp3") ||
+      cmd.includes("download practice mp3") ||
+      cmd.includes("download practice audio") ||
+      cmd.includes("download question audio") ||
+      cmd.includes("download questions audio") ||
+      cmd.includes("question mp3") ||
+      cmd.includes("practice mp3")
+    ) {
+      if (window.innerWidth <= 900) setMobileSection("student");
+      if (currentPracticeData && Array.isArray(currentPracticeData.questions) && currentPracticeData.questions.length > 0) {
+        downloadPracticeMp3Btn?.click();
+      } else {
+        speak("No practice questions generated yet. Say generate practice questions first.");
+      }
+      return;
+    }
     if (cmd.includes("download practice") || cmd.includes("practice pdf") || cmd.includes("download worksheet")) {
       if (window.innerWidth <= 900) setMobileSection("student");
-      if (currentPracticeData) {
+      if (currentPracticeData && Array.isArray(currentPracticeData.questions) && currentPracticeData.questions.length > 0) {
         downloadPracticePdfBtn?.click();
       } else {
         speak("No practice sheet is generated yet. Say generate practice questions first.");
@@ -751,6 +805,24 @@
       document.getElementById(`dlPdf${activeKey}`)?.click();
       playEarcon("snap");
       speak("Downloading AI notes PDF");
+      return;
+    }
+
+    if (
+      cmd.includes("generated question") ||
+      cmd.includes("say the question") ||
+      cmd.includes("say question") ||
+      cmd.includes("read question") ||
+      cmd.includes("read the question") ||
+      cmd.includes("read practice") ||
+      cmd.includes("say practice") ||
+      cmd.includes("read answer") ||
+      cmd.includes("read solution") ||
+      /^(read|say).*(1|2|3|4|5|one|two|three|four|five|first|second|third|fourth|fifth).*question/.test(cmd) ||
+      /^(read|say)\s+question\s*(1|2|3|4|5|one|two|three|four|five)/.test(cmd)
+    ) {
+      if (window.innerWidth <= 900) setMobileSection("student");
+      speakPracticeSelection(cmd);
       return;
     }
 
@@ -859,6 +931,7 @@
       "Say capture board or take photo to snap the whiteboard. " +
       "Say stop recording or finish lecture to upload and publish live. " +
       "For students, say read summary, listen file, explain diagram, generate practice questions, " +
+      "say the generated question, download question MP3, " +
       "download audio, download notes, download complete PDF, or download practice sheet."
     );
   });
@@ -916,6 +989,7 @@
   });
 
   document.getElementById("stopSpeechBtn")?.addEventListener("click", () => {
+    isSpeakingFeedback = false;
     if ("speechSynthesis" in window) window.speechSynthesis.cancel();
     document.querySelectorAll("audio").forEach((el) => {
       try { el.pause(); } catch (e) {}
@@ -1034,11 +1108,68 @@
   // 8. AI PRACTICE QUESTIONS SECTION (STUDENT VIEW)
   // =========================================================================
   const generatePracticeBtn = document.getElementById("generatePracticeBtn");
+  const readAllPracticeBtn = document.getElementById("readAllPracticeBtn");
+  const downloadPracticeMp3Btn = document.getElementById("downloadPracticeMp3Btn");
   const downloadPracticePdfBtn = document.getElementById("downloadPracticePdfBtn");
   const dictatePracticeBtn = document.getElementById("dictatePracticeBtn");
   const practiceStatusAlert = document.getElementById("practiceStatusAlert");
   const practiceQuestionsList = document.getElementById("practiceQuestionsList");
   let currentPracticeData = null;
+
+  function formatPracticeQuestionSpeech(item, idx, includeAnswer) {
+    const qNum = item.number || idx + 1;
+    const optSpeech = Array.isArray(item.options) && item.options.length > 0
+      ? ` Options are: ${item.options.join(". ")}.`
+      : "";
+    let speech = `Question ${qNum}: ${item.question || ""}.${optSpeech}`;
+    if (includeAnswer) {
+      speech += ` Hint: ${item.hint || ""}. Step-by-step answer: ${item.step_by_step_answer || ""}.`;
+    }
+    return speech;
+  }
+
+  function parseQuestionIndexFromCmd(cmd) {
+    const patterns = [
+      [/\b(1|one|first)\b/, 0],
+      [/\b(2|two|second)\b/, 1],
+      [/\b(3|three|third)\b/, 2],
+      [/\b(4|four|fourth)\b/, 3],
+      [/\b(5|five|fifth)\b/, 4]
+    ];
+    for (const [re, idx] of patterns) {
+      if (re.test(cmd)) return idx;
+    }
+    return -1;
+  }
+
+  function speakPracticeSelection(cmd = "") {
+    const questions = Array.isArray(currentPracticeData?.questions) ? currentPracticeData.questions : [];
+    if (questions.length === 0) {
+      speak("No practice questions generated yet. Say generate practice questions first.");
+      return;
+    }
+    const lowerCmd = String(cmd || "").toLowerCase();
+    const includeAnswer =
+      lowerCmd.includes("answer") ||
+      lowerCmd.includes("solution") ||
+      lowerCmd.includes("hint");
+    const targetIdx = parseQuestionIndexFromCmd(lowerCmd);
+
+    if (targetIdx >= 0 && targetIdx < questions.length) {
+      speakSequence([formatPracticeQuestionSpeech(questions[targetIdx], targetIdx, includeAnswer)], currentPlaybackRate || 1.05);
+      return;
+    }
+
+    const parts = [
+      `Reading ${questions.length} generated practice questions.`,
+      ...questions.map((item, idx) => formatPracticeQuestionSpeech(item, idx, includeAnswer))
+    ];
+    speakSequence(parts, currentPlaybackRate || 1.05);
+  }
+
+  readAllPracticeBtn?.addEventListener("click", () => {
+    speakPracticeSelection("");
+  });
 
   dictatePracticeBtn?.addEventListener("click", () => {
     if (!SpeechRecognition) {
@@ -1056,6 +1187,8 @@
     const questions = Array.isArray(practiceData?.questions) ? practiceData.questions : [];
     if (questions.length === 0) {
       practiceQuestionsList.innerHTML = '<div class="content-box">No practice questions were returned. Please try again.</div>';
+      readAllPracticeBtn?.classList.add("hidden");
+      downloadPracticeMp3Btn?.classList.add("hidden");
       downloadPracticePdfBtn?.classList.add("hidden");
       return;
     }
@@ -1097,18 +1230,12 @@
         const idx = parseInt(btn.getAttribute("data-q-index") || "0", 10);
         const item = questions[idx];
         if (!item) return;
-        const optSpeech = Array.isArray(item.options) && item.options.length > 0
-          ? ` Options are: ${item.options.join(". ")}.`
-          : "";
-        const fullReadout =
-          `Question ${item.number || idx + 1}: ${item.question || ""}.` +
-          optSpeech +
-          ` Hint: ${item.hint || ""}.` +
-          ` Step-by-step answer: ${item.step_by_step_answer || ""}.`;
-        speak(fullReadout);
+        speakSequence([formatPracticeQuestionSpeech(item, idx, true)], currentPlaybackRate || 1.05);
       });
     });
 
+    readAllPracticeBtn?.classList.remove("hidden");
+    downloadPracticeMp3Btn?.classList.remove("hidden");
     downloadPracticePdfBtn?.classList.remove("hidden");
   }
 
@@ -1158,33 +1285,57 @@
     }
   });
 
-  downloadPracticePdfBtn?.addEventListener("click", async () => {
-    if (!currentPracticeData) return;
-    downloadPracticePdfBtn.disabled = true;
+  async function downloadPracticeAsset(endpoint, filename, btn, failMsg, spokenDoneMsg) {
+    if (!currentPracticeData) {
+      speak("No practice questions generated yet. Say generate practice questions first.");
+      return;
+    }
+    if (btn) btn.disabled = true;
     try {
-      const res = await fetch("/download/practice-pdf", {
+      const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(currentPracticeData)
       });
-      if (!res.ok) throw new Error("Failed to build practice PDF.");
+      if (!res.ok) throw new Error(failMsg);
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = "SightOne_Practice_Sheet.pdf";
+      a.download = filename;
       document.body.appendChild(a);
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      speak("Downloaded practice sheet PDF");
+      playEarcon("snap");
+      speak(spokenDoneMsg);
     } catch (err) {
       practiceStatusAlert.className = "alert alert-error";
-      practiceStatusAlert.textContent = `❌ PDF download error: ${err.message}`;
+      practiceStatusAlert.textContent = `❌ Download error: ${err.message}`;
       practiceStatusAlert.classList.remove("hidden");
     } finally {
-      downloadPracticePdfBtn.disabled = false;
+      if (btn) btn.disabled = false;
     }
+  }
+
+  downloadPracticeMp3Btn?.addEventListener("click", () => {
+    downloadPracticeAsset(
+      "/download/practice-mp3",
+      "SightOne_Practice_Questions.mp3",
+      downloadPracticeMp3Btn,
+      "Failed to build practice questions MP3.",
+      "Downloaded practice questions MP3"
+    );
+  });
+
+  downloadPracticePdfBtn?.addEventListener("click", () => {
+    downloadPracticeAsset(
+      "/download/practice-pdf",
+      "SightOne_Practice_Sheet.pdf",
+      downloadPracticePdfBtn,
+      "Failed to build practice PDF.",
+      "Downloaded practice sheet PDF"
+    );
   });
 
   const uploadForm = document.getElementById("teacherUploadForm");
