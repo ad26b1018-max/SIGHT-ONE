@@ -17,7 +17,10 @@ import json
 import re
 import io
 import time
+import hashlib
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import List, Dict, Any
 from xml.sax.saxutils import escape
 from flask import (
@@ -70,6 +73,11 @@ AUDIO_KEY_FILES = {
     "2": "dialpad2_diagrams.mp3",
     "3": "dialpad3_summary.mp3",
 }
+
+_TTS_EXECUTOR = ThreadPoolExecutor(max_workers=4)
+_AUDIO_KEY_LOCKS = {k: threading.Lock() for k in AUDIO_KEY_FILES}
+_PRACTICE_MP3_LOCK = threading.Lock()
+_PRACTICE_MP3_HASHES: Dict[str, str] = {}
 
 AUDIO_DOWNLOAD_NAMES = {
     "1": "SightOne_AI_Full_Explanation.mp3",
@@ -227,19 +235,57 @@ def make_twiml_response(xml_content: str) -> Response:
         mimetype="application/xml"
     )
 
-def _synthesize_all_ivr_audio(lesson: dict):
-    """Synthesize MP3 audio files for Dialpad 1, 2, and 3."""
-    formatters = {
-        "1": format_dialpad1_explanation(lesson, include_nav_footer=False),
-        "2": format_dialpad2_visuals(lesson, include_nav_footer=False),
-        "3": format_dialpad3_summary(lesson, include_nav_footer=False),
-    }
-    for key_id, filename in AUDIO_KEY_FILES.items():
-        out_path = os.path.join(IVR_DIR, filename)
+def _atomic_synthesize(text: str, out_path: str) -> bool:
+    """Synthesize MP3 to a temporary path then atomically replace out_path."""
+    parent_dir = os.path.dirname(os.path.abspath(out_path))
+    if not os.path.isdir(parent_dir):
+        return False
+    tmp_path = f"{out_path}.{os.getpid()}.{threading.get_ident()}.tmp.mp3"
+    try:
+        ok = synthesize_speech(text, tmp_path, voice=DEFAULT_VOICE, rate="+15%")
+        if ok and os.path.exists(tmp_path) and os.path.getsize(tmp_path) > 0 and os.path.isdir(parent_dir):
+            os.replace(tmp_path, out_path)
+            return True
+        return False
+    except Exception:
+        return False
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
+
+def _synthesize_single_key(key_id: str, text: str, ivr_dir: str) -> bool:
+    """Thread-safe TTS generation for one Dialpad key."""
+    filename = AUDIO_KEY_FILES[key_id]
+    out_path = os.path.join(ivr_dir, filename)
+    lock = _AUDIO_KEY_LOCKS[key_id]
+    with lock:
         try:
-            synthesize_speech(formatters[key_id], out_path, voice=DEFAULT_VOICE, rate="+15%")
+            return _atomic_synthesize(text, out_path)
         except Exception as tts_err:
             print(f"[IVR TTS Warning] Failed generating {filename}: {tts_err}")
+            return False
+
+def _synthesize_all_ivr_audio(lesson: dict, background: bool = True):
+    """Synthesize MP3 audio files for Dialpad 3, 2, and 1 in parallel."""
+    formatters = {
+        "3": format_dialpad3_summary(lesson, include_nav_footer=False),
+        "2": format_dialpad2_visuals(lesson, include_nav_footer=False),
+        "1": format_dialpad1_explanation(lesson, include_nav_footer=False),
+    }
+    target_dir = IVR_DIR
+    futures = [
+        _TTS_EXECUTOR.submit(_synthesize_single_key, key_id, text, target_dir)
+        for key_id, text in formatters.items()
+    ]
+    if not background:
+        for fut in futures:
+            try:
+                fut.result()
+            except Exception:
+                pass
 
 def _build_display_texts(lesson: dict):
     """Build clean human-readable display strings for the Student View."""
@@ -372,8 +418,8 @@ def upload_lecture():
             json.dump(lesson_data, f, indent=2, ensure_ascii=False)
         os.replace(tmp_json_path, LESSON_DATA_PATH)
 
-        # Regenerate Dialpad 1, 2, 3 audio files
-        _synthesize_all_ivr_audio(lesson_data)
+        # Kick off non-blocking parallel Dialpad 3/2/1 MP3 pre-generation
+        _synthesize_all_ivr_audio(lesson_data, background=True)
 
         return jsonify({
             "success": True,
@@ -628,21 +674,22 @@ def serve_dialpad_audio(key_id: str):
         return jsonify({"error": "Invalid audio key. Use 1, 2, or 3."}), 404
 
     audio_path = os.path.join(IVR_DIR, filename)
-    needs_regen = (not os.path.exists(audio_path)) or (os.path.getsize(audio_path) == 0)
-    if not needs_regen and os.path.exists(LESSON_DATA_PATH):
-        if os.path.getmtime(LESSON_DATA_PATH) > os.path.getmtime(audio_path):
-            needs_regen = True
+    with _AUDIO_KEY_LOCKS[key_str]:
+        needs_regen = (not os.path.exists(audio_path)) or (os.path.getsize(audio_path) == 0)
+        if not needs_regen and os.path.exists(LESSON_DATA_PATH):
+            if os.path.getmtime(LESSON_DATA_PATH) > os.path.getmtime(audio_path):
+                needs_regen = True
 
-    if needs_regen:
-        lesson = load_current_lesson()
-        text_map = {
-            "1": format_dialpad1_explanation(lesson, include_nav_footer=False),
-            "2": format_dialpad2_visuals(lesson, include_nav_footer=False),
-            "3": format_dialpad3_summary(lesson, include_nav_footer=False),
-        }
-        ok = synthesize_speech(text_map[key_str], audio_path, voice=DEFAULT_VOICE, rate="+15%")
-        if not ok or not os.path.exists(audio_path):
-            return jsonify({"error": "Audio synthesis is temporarily unavailable."}), 503
+        if needs_regen:
+            lesson = load_current_lesson()
+            text_map = {
+                "1": format_dialpad1_explanation(lesson, include_nav_footer=False),
+                "2": format_dialpad2_visuals(lesson, include_nav_footer=False),
+                "3": format_dialpad3_summary(lesson, include_nav_footer=False),
+            }
+            ok = _atomic_synthesize(text_map[key_str], audio_path)
+            if not ok or not os.path.exists(audio_path):
+                return jsonify({"error": "Audio synthesis is temporarily unavailable."}), 503
 
     download_flag = request.args.get("download", "").lower() in ("1", "true", "yes")
     download_name = AUDIO_DOWNLOAD_NAMES[key_str]
@@ -674,6 +721,31 @@ def download_lesson_pdf(key_id: str):
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     return response
 
+def _practice_cache_paths(practice_json_path: str) -> str:
+    """Return MP3 cache path paired with the active practice JSON path."""
+    return f"{os.path.splitext(practice_json_path)[0]}.mp3"
+
+def _get_or_build_practice_mp3(practice_data: dict, practice_json_path: str) -> bytes:
+    """Synthesize or serve cached Practice Questions MP3 bytes thread-safely."""
+    spoken_text = _format_practice_speech(practice_data)
+    text_hash = hashlib.sha256(spoken_text.encode("utf-8")).hexdigest()
+    mp3_path = _practice_cache_paths(practice_json_path)
+
+    with _PRACTICE_MP3_LOCK:
+        is_cached = (
+            _PRACTICE_MP3_HASHES.get(mp3_path) == text_hash
+            and os.path.exists(mp3_path)
+            and os.path.getsize(mp3_path) > 0
+        )
+        if not is_cached:
+            ok = _atomic_synthesize(spoken_text, mp3_path)
+            if not ok or not os.path.exists(mp3_path):
+                return b""
+            _PRACTICE_MP3_HASHES[mp3_path] = text_hash
+
+        with open(mp3_path, "rb") as f:
+            return f.read()
+
 @app.route("/practice", methods=["POST"])
 def generate_practice_questions():
     """Generate 5 similar blind-accessible practice questions with hints & step-by-step answers."""
@@ -694,7 +766,7 @@ def generate_practice_questions():
     title = lesson.get("lesson_title", "Classroom Lecture")
     subject = lesson.get("subject_area", "General")
     summary = lesson.get("lecture_summary_3_to_5_min") or lesson.get("two_sentence_summary") or ""
-    explanation = (lesson.get("complete_audio_tutor_script") or "")[:6000]
+    explanation = (lesson.get("complete_audio_tutor_script") or "")[:3000]
     formulas = json.dumps(lesson.get("formulas_and_definitions", []), ensure_ascii=False)
 
     custom_block = f"\nCustom student request: {custom_request}" if custom_request else ""
@@ -740,6 +812,7 @@ Note: For Short Answer questions, set "options" to an empty list [].
             api_key=api_key,
             model_name=model_name,
             fallback_models=["gemini-3.5-flash-lite", "gemini-3.8-flash"],
+            max_output_tokens=4096,
         )
 
         questions = practice_data.get("questions") or []
@@ -748,10 +821,14 @@ Note: For Short Answer questions, set "options" to an empty list [].
         practice_data.setdefault("question_type", question_type)
         practice_data["questions"] = questions[:5]
 
-        tmp_practice = f"{PRACTICE_DATA_PATH}.tmp"
+        target_practice_path = PRACTICE_DATA_PATH
+        tmp_practice = f"{target_practice_path}.tmp"
         with open(tmp_practice, "w", encoding="utf-8") as f:
             json.dump(practice_data, f, indent=2, ensure_ascii=False)
-        os.replace(tmp_practice, PRACTICE_DATA_PATH)
+        os.replace(tmp_practice, target_practice_path)
+
+        # Pre-warm Practice Questions MP3 in background so clicking Download MP3 is near-instant
+        _TTS_EXECUTOR.submit(_get_or_build_practice_mp3, practice_data, target_practice_path)
 
         return jsonify({"success": True, "practice": practice_data}), 200
     except Exception as e:
@@ -793,14 +870,9 @@ def download_practice_mp3():
     if not practice_data or not practice_data.get("questions"):
         return jsonify({"error": "No practice questions generated yet. Generate 5 questions first."}), 400
 
-    spoken_text = _format_practice_speech(practice_data)
-    with tempfile.TemporaryDirectory() as tmpdir:
-        mp3_path = os.path.join(tmpdir, "practice_questions.mp3")
-        ok = synthesize_speech(spoken_text, mp3_path, voice=DEFAULT_VOICE, rate="+15%")
-        if not ok or not os.path.exists(mp3_path):
-            return jsonify({"error": "Audio synthesis is temporarily unavailable."}), 503
-        with open(mp3_path, "rb") as f:
-            mp3_bytes = f.read()
+    mp3_bytes = _get_or_build_practice_mp3(practice_data, PRACTICE_DATA_PATH)
+    if not mp3_bytes:
+        return jsonify({"error": "Audio synthesis is temporarily unavailable."}), 503
 
     response = send_file(
         io.BytesIO(mp3_bytes),

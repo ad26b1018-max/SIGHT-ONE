@@ -20,6 +20,7 @@ ENV_FILE_PATH = os.path.join(BASE_DIR, ".env")
 ENV_EXAMPLE_PATH = os.path.join(BASE_DIR, ".env.example")
 
 ACTIVE_MODEL_CHAIN = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+_CLIENT_CACHE: Dict[str, Any] = {}
 
 # Load root .env if present
 if os.path.exists(ENV_FILE_PATH):
@@ -142,10 +143,11 @@ def analyze_multimodal_lecture(
     prompt: str,
     api_key: Optional[str] = None,
     model_name: str = "gemini-3.5-flash-lite",
-    max_retries: int = 3,
+    max_retries: int = 2,
     fallback_models: Optional[List[str]] = None,
     status_callback: Optional[Callable[[str], None]] = None,
-    audio_mime: Optional[str] = None
+    audio_mime: Optional[str] = None,
+    max_output_tokens: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     Send board snapshots and classroom audio to Gemini for structured analysis.
@@ -175,13 +177,16 @@ def analyze_multimodal_lecture(
 
         for attempt in range(1, max_retries + 1):
             try:
+                sdk_kwargs: Dict[str, Any] = {"audio_mime": audio_mime}
+                if max_output_tokens is not None:
+                    sdk_kwargs["max_output_tokens"] = max_output_tokens
                 result = _call_with_genai_sdk(
                     resolved_key,
                     active_model,
                     image_paths,
                     audio_path,
                     prompt,
-                    audio_mime=audio_mime,
+                    **sdk_kwargs,
                 )
                 success_msg = f"Synthesis succeeded with model: '{active_model}'!"
                 print(f"[Gemini Client] {success_msg}")
@@ -208,7 +213,7 @@ def analyze_multimodal_lecture(
                     status_callback(warn_msg)
 
                 if is_server_heavy and attempt < max_retries:
-                    wait_secs = 2 ** attempt
+                    wait_secs = 1.5 * attempt
                     wait_msg = f"Server busy on '{active_model}'. Retrying attempt {attempt+1}/{max_retries} in {wait_secs} seconds..."
                     print(f"[Retry] {wait_msg}")
                     if status_callback:
@@ -229,36 +234,76 @@ def analyze_multimodal_lecture(
         f"Model errors: {' | '.join(model_errors)}"
     )
 
+def _get_genai_client(api_key: str):
+    """Reuse google-genai Client instances per API key to reduce connection overhead."""
+    client = _CLIENT_CACHE.get(api_key)
+    if client is None:
+        from google import genai
+        client = genai.Client(api_key=api_key)
+        _CLIENT_CACHE[api_key] = client
+    return client
+
+def _prepare_optimized_images(image_paths: List[str], max_frames: int = 16, max_dim: int = 1280) -> List[bytes]:
+    """
+    Deduplicate near-identical consecutive board snapshots and resize oversized images
+    to compressed JPEG bytes so Gemini receives distinct, crisp frames without bloat.
+    """
+    import io
+    from PIL import Image
+
+    valid_imgs = [p for p in image_paths if p and os.path.exists(p)]
+    if not valid_imgs:
+        return []
+
+    if len(valid_imgs) > 32:
+        step = (len(valid_imgs) - 1) / 31.0
+        valid_imgs = [valid_imgs[i] for i in sorted({int(round(i * step)) for i in range(32)})]
+
+    kept_jpegs: List[bytes] = []
+    last_sig: Optional[bytes] = None
+
+    for img_path in valid_imgs:
+        try:
+            with Image.open(img_path) as raw_img:
+                rgb_img = raw_img.convert("RGB") if raw_img.mode != "RGB" else raw_img.copy()
+            sig = rgb_img.convert("L").resize((16, 16)).tobytes()
+            if last_sig is not None:
+                diff = sum(abs(a - b) for a, b in zip(sig, last_sig)) / float(len(sig))
+                if diff < 4.0:
+                    continue
+            last_sig = sig
+            if max(rgb_img.size) > max_dim:
+                rgb_img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            rgb_img.save(buf, format="JPEG", quality=78, optimize=True)
+            kept_jpegs.append(buf.getvalue())
+        except Exception as img_err:
+            print(f"[Warning] Could not load image {img_path}: {img_err}")
+
+    if len(kept_jpegs) > max_frames:
+        step = (len(kept_jpegs) - 1) / float(max_frames - 1)
+        kept_jpegs = [kept_jpegs[i] for i in sorted({int(round(i * step)) for i in range(max_frames)})]
+
+    return kept_jpegs
+
 def _call_with_genai_sdk(
     api_key: str,
     model_name: str,
     image_paths: List[str],
     audio_path: Optional[str],
     prompt: str,
-    audio_mime: Optional[str] = None
+    audio_mime: Optional[str] = None,
+    max_output_tokens: Optional[int] = None,
 ) -> Dict[str, Any]:
-    from google import genai
     from google.genai import types
-    from PIL import Image
 
     # Use default API version (do not force v1)
-    client = genai.Client(api_key=api_key)
+    client = _get_genai_client(api_key)
     contents: List[Any] = [prompt]
 
-    # Filter existing images and evenly sample up to 45 frames for multi-hour lectures
-    valid_imgs = [p for p in image_paths if p and os.path.exists(p)]
-    if len(valid_imgs) > 45:
-        step = (len(valid_imgs) - 1) / 44.0
-        sampled_indices = sorted({int(round(i * step)) for i in range(45)})
-        valid_imgs = [valid_imgs[i] for i in sampled_indices]
-
-    # Attach images
-    for img_path in valid_imgs:
-        try:
-            with Image.open(img_path) as img:
-                contents.append(img.copy())
-        except Exception as img_err:
-            print(f"[Warning] Could not load image {img_path}: {img_err}")
+    # Attach deduplicated, resized JPEG frames for fast Gemini vision inference
+    for img_bytes in _prepare_optimized_images(image_paths):
+        contents.append(types.Part.from_bytes(data=img_bytes, mime_type="image/jpeg"))
 
     # Attach audio with clean MIME type (no ';codecs=opus')
     uploaded_file_ref = None
@@ -271,11 +316,11 @@ def _call_with_genai_sdk(
                 file=audio_path,
                 config={"mime_type": clean_mime}
             )
-            for _ in range(30):
+            for _ in range(45):
                 state_val = str(getattr(uploaded_file_ref, "state", ""))
                 if "PROCESSING" not in state_val.upper():
                     break
-                time.sleep(2)
+                time.sleep(1)
                 uploaded_file_ref = client.files.get(name=uploaded_file_ref.name)
             contents.append(uploaded_file_ref)
         elif file_size_bytes > 0:
@@ -287,7 +332,9 @@ def _call_with_genai_sdk(
         "response_mime_type": "application/json",
         "temperature": 0.3,
     }
-    if any(v in model_name for v in ["2.5", "3.5", "3.8"]):
+    if max_output_tokens is not None:
+        config_kwargs["max_output_tokens"] = max_output_tokens
+    elif any(v in model_name for v in ["2.5", "3.5", "3.8"]):
         config_kwargs["max_output_tokens"] = 65536
 
     config = types.GenerateContentConfig(**config_kwargs)

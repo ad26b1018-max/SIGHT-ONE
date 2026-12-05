@@ -312,7 +312,7 @@
       renderCapturedGallery();
       playEarcon("snap");
       if (announce) speak("Board captured");
-    }, "image/jpeg", 0.85);
+    }, "image/jpeg", 0.72);
 
     return true;
   }
