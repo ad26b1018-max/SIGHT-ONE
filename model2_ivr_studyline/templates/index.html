@@ -190,14 +190,18 @@
       <!-- ================================================================ -->
       <!-- SECTION 2: STUDENT VIEW                                          -->
       <!-- ================================================================ -->
-      <section id="studentSection" class="card mobile-hidden" aria-labelledby="studentHeading">
+      <section id="studentSection" class="card mobile-hidden" aria-labelledby="studentHeading" data-version="{{ version }}">
         <div class="lesson-header">
           <div>
             <h2 id="studentHeading" class="card-title">🎧 Student Study View</h2>
             <h3 id="studentLessonTitle" class="lesson-title">{{ lesson.get('lesson_title', 'Classroom Lecture') }}</h3>
           </div>
-          <span id="studentSubjectBadge" class="badge">{{ lesson.get('subject_area', 'General') }}</span>
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <span id="studentSubjectBadge" class="badge">{{ lesson.get('subject_area', 'General') }}</span>
+            <button id="syncLatestBtn" class="btn btn-secondary" type="button" style="min-height: 36px; padding: 6px 12px; font-size: 0.85rem;">🔄 Sync Latest</button>
+          </div>
         </div>
+        <div id="studentSyncStatus" style="font-size: 0.85rem; color: var(--muted); margin-bottom: 10px;"></div>
 
         <div class="speed-row" role="group" aria-label="Audio playback speed">
           <span style="font-weight: 700; font-size: 0.9rem;">⚡ Speed:</span>

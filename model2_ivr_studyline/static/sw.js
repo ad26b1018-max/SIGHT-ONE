@@ -1,4 +1,4 @@
-const CACHE_NAME = "sight-one-pwa-v1";
+const CACHE_NAME = "sight-one-pwa-v2";
 const STATIC_ASSETS = [
   "/manifest.json",
   "/static/style.css",
@@ -32,19 +32,22 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
 
   const url = new URL(req.url);
-  // Never intercept dynamic IVR webhooks, uploads, or live audio streams
+  // Never intercept dynamic pages, API sync, IVR webhooks, uploads, downloads, or live audio streams
   if (
+    url.pathname === "/" ||
     url.pathname.startsWith("/exotel") ||
     url.pathname.startsWith("/voice") ||
     url.pathname.startsWith("/gather") ||
     url.pathname.startsWith("/upload") ||
+    url.pathname.startsWith("/practice") ||
+    url.pathname.startsWith("/download") ||
     url.pathname.startsWith("/audio") ||
     url.pathname.startsWith("/api/")
   ) {
     return;
   }
 
-  // Network-first strategy for HTML & fresh content, falling back to cache when offline
+  // Network-first only for static shell assets so devices always get the latest app code & live server data
   event.respondWith(
     fetch(req)
       .then((res) => {

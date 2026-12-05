@@ -291,6 +291,38 @@
     camPlaceholder?.classList.remove("hidden");
   }
 
+  function captureBoardSnapshotAsync(announce) {
+    return new Promise((resolve) => {
+      if (!liveVideo || !captureCanvas || !mediaStream || mediaStream.getVideoTracks().length === 0) {
+        if (announce) speak("Camera preview is not active.");
+        resolve(false);
+        return;
+      }
+      if (liveVideo.videoWidth === 0 || liveVideo.videoHeight === 0) {
+        resolve(false);
+        return;
+      }
+
+      const ctx = captureCanvas.getContext("2d");
+      captureCanvas.width = 800;
+      captureCanvas.height = 600;
+      ctx.drawImage(liveVideo, 0, 0, 800, 600);
+
+      captureCanvas.toBlob((blob) => {
+        if (!blob) {
+          resolve(false);
+          return;
+        }
+        const url = URL.createObjectURL(blob);
+        capturedSnapshots.push({ blob, url });
+        renderCapturedGallery();
+        playEarcon("snap");
+        if (announce) speak("Board captured");
+        resolve(true);
+      }, "image/jpeg", 0.72);
+    });
+  }
+
   function captureBoardSnapshot(announce) {
     if (!liveVideo || !captureCanvas || !mediaStream || mediaStream.getVideoTracks().length === 0) {
       if (announce) speak("Camera preview is not active.");
@@ -299,21 +331,7 @@
     if (liveVideo.videoWidth === 0 || liveVideo.videoHeight === 0) {
       return false;
     }
-
-    const ctx = captureCanvas.getContext("2d");
-    captureCanvas.width = 800;
-    captureCanvas.height = 600;
-    ctx.drawImage(liveVideo, 0, 0, 800, 600);
-
-    captureCanvas.toBlob((blob) => {
-      if (!blob) return;
-      const url = URL.createObjectURL(blob);
-      capturedSnapshots.push({ blob, url });
-      renderCapturedGallery();
-      playEarcon("snap");
-      if (announce) speak("Board captured");
-    }, "image/jpeg", 0.72);
-
+    captureBoardSnapshotAsync(announce);
     return true;
   }
 
@@ -457,7 +475,20 @@
     }
   }
 
+  async function parseJsonResponse(response) {
+    const rawText = await response.text();
+    try {
+      return JSON.parse(rawText);
+    } catch (e) {
+      const preview = rawText.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 140);
+      throw new Error(`Server returned HTTP ${response.status}${preview ? ": " + preview : ""}`);
+    }
+  }
+
+  let isUploading = false;
+
   async function uploadPayloadToServer(audioBlob, snapsArray, extName, mimeType) {
+    isUploading = true;
     statusAlert.className = "alert alert-info";
     statusAlert.textContent = "🤖 Processing lecture with Gemini AI & updating Student View + Exotel IVR...";
     statusAlert.classList.remove("hidden");
@@ -478,8 +509,8 @@
     });
 
     try {
-      const response = await fetch("/upload", { method: "POST", body: formData });
-      const data = await response.json();
+      const response = await fetch("/upload", { method: "POST", body: formData, cache: "no-store" });
+      const data = await parseJsonResponse(response);
       if (!response.ok || !data.success) {
         throw new Error(data.error || "Server processing error.");
       }
@@ -503,6 +534,8 @@
       statusAlert.className = "alert alert-error";
       statusAlert.textContent = `❌ Processing error: ${err.message}`;
       liveRetryBox?.classList.remove("hidden");
+    } finally {
+      isUploading = false;
     }
   }
 
@@ -515,9 +548,9 @@
       recTimerHandle = null;
     }
 
-    // Grab final board frame before closing stream if none captured yet
+    // Grab final board frame cleanly before closing camera stream
     if (capturedSnapshots.length === 0) {
-      captureBoardSnapshot(false);
+      await captureBoardSnapshotAsync(false);
     }
 
     if (recBanner) recBanner.className = "rec-banner rec-standby";
@@ -831,6 +864,17 @@
       document.getElementById("generatePracticeBtn")?.click();
       return;
     }
+    if (
+      cmd.includes("sync lecture") ||
+      cmd.includes("refresh lecture") ||
+      cmd.includes("latest lecture") ||
+      cmd.includes("check update")
+    ) {
+      if (window.innerWidth <= 900) setMobileSection("student");
+      syncLatestLesson(true);
+      return;
+    }
+
     if (cmd.includes("retry")) {
       if (pendingLivePayload) retryLiveUploadBtn?.click();
       return;
@@ -1026,6 +1070,14 @@
       .replace(/"/g, "&quot;");
   }
 
+  const syncLatestBtn = document.getElementById("syncLatestBtn");
+  const studentSyncStatus = document.getElementById("studentSyncStatus");
+  let currentLessonVersion = parseInt(studentSection?.dataset?.version || "0", 10) || 0;
+
+  function updateSyncStatusText(msg) {
+    if (studentSyncStatus) studentSyncStatus.textContent = msg;
+  }
+
   function refreshStudentView(lesson, versionTs) {
     const titleEl = document.getElementById("studentLessonTitle");
     const subjectEl = document.getElementById("studentSubjectBadge");
@@ -1081,6 +1133,8 @@
     }
 
     const ts = versionTs || Date.now();
+    currentLessonVersion = ts;
+    if (studentSection) studentSection.dataset.version = String(ts);
     const audio1 = document.getElementById("audioPlayer1");
     const audio2 = document.getElementById("audioPlayer2");
     const audio3 = document.getElementById("audioPlayer3");
@@ -1102,7 +1156,54 @@
       const el = document.getElementById(id);
       if (el) el.setAttribute("href", href);
     });
+    updateSyncStatusText(`Synced with live server (${new Date().toLocaleTimeString()})`);
   }
+
+  async function syncLatestLesson(manual = false) {
+    if (isRecording || isUploading) return;
+    if (manual && syncLatestBtn) {
+      syncLatestBtn.disabled = true;
+      syncLatestBtn.textContent = "⏳ Syncing...";
+    }
+    try {
+      const res = await fetch(`/api/sync?t=${Date.now()}`, { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!data?.success || !data.lesson_data) return;
+
+      const remoteTitle = data.lesson_data.lesson_title || "";
+      const localTitle = document.getElementById("studentLessonTitle")?.textContent || "";
+      const changed = (data.version && data.version !== currentLessonVersion) || (remoteTitle && remoteTitle !== localTitle);
+
+      if (changed) {
+        refreshStudentView(data.lesson_data, data.version);
+        if (manual) {
+          playEarcon("success");
+          speak("Loaded latest lecture from server");
+        }
+      } else if (manual) {
+        updateSyncStatusText(`Already up to date (${new Date().toLocaleTimeString()})`);
+        speak("Student view is already up to date");
+      } else {
+        updateSyncStatusText(`Live server checked (${new Date().toLocaleTimeString()})`);
+      }
+    } catch (e) {
+      if (manual) updateSyncStatusText("Could not reach server to sync.");
+    } finally {
+      if (manual && syncLatestBtn) {
+        syncLatestBtn.disabled = false;
+        syncLatestBtn.textContent = "🔄 Sync Latest";
+      }
+    }
+  }
+
+  syncLatestBtn?.addEventListener("click", () => syncLatestLesson(true));
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") syncLatestLesson(false);
+  });
+  window.addEventListener("focus", () => syncLatestLesson(false));
+  setTimeout(() => syncLatestLesson(false), 600);
+  setInterval(() => syncLatestLesson(false), 15000);
 
   // =========================================================================
   // 8. AI PRACTICE QUESTIONS SECTION (STUDENT VIEW)
@@ -1360,9 +1461,10 @@
     statusAlert.textContent = "🤖 Processing uploaded content with Gemini AI...";
     statusAlert.classList.remove("hidden");
 
+    isUploading = true;
     try {
-      const response = await fetch("/upload", { method: "POST", body: new FormData(uploadForm) });
-      const data = await response.json();
+      const response = await fetch("/upload", { method: "POST", body: new FormData(uploadForm), cache: "no-store" });
+      const data = await parseJsonResponse(response);
       if (!response.ok || !data.success) {
         throw new Error(data.error || "Failed to process lecture.");
       }
@@ -1378,6 +1480,7 @@
       statusAlert.className = "alert alert-error";
       statusAlert.textContent = `❌ Manual upload failed: ${err.message}`;
     } finally {
+      isUploading = false;
       submitBtn.disabled = false;
       submitBtn.textContent = "🚀 Process & Publish Manual Files";
     }

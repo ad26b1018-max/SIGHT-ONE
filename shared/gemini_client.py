@@ -353,4 +353,9 @@ def _call_with_genai_sdk(
                 pass
 
     clean_text = clean_json_string(getattr(response, "text", None))
-    return json.loads(clean_text)
+    parsed = json.loads(clean_text)
+    if isinstance(parsed, list) and parsed and isinstance(parsed[0], dict):
+        parsed = parsed[0]
+    if not isinstance(parsed, dict):
+        raise ValueError(f"Expected JSON object from Gemini, got {type(parsed).__name__}")
+    return parsed
