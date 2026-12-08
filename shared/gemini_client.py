@@ -11,6 +11,7 @@ Features:
 import os
 import json
 import time
+import random
 import re
 from typing import List, Dict, Any, Optional, Callable
 from dotenv import load_dotenv
@@ -20,7 +21,13 @@ ENV_FILE_PATH = os.path.join(BASE_DIR, ".env")
 ENV_EXAMPLE_PATH = os.path.join(BASE_DIR, ".env.example")
 
 ACTIVE_MODEL_CHAIN = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
-EMERGENCY_FALLBACK_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+EMERGENCY_FALLBACK_MODELS = [
+    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3.6-flash",
+    "gemini-3.7-flash",
+    "gemini-2.5-flash",
+]
 _CLIENT_CACHE: Dict[str, Any] = {}
 
 # Load root .env if present
@@ -207,11 +214,13 @@ def analyze_multimodal_lecture(
                         f"Gemini API Key rejected on {active_model}: {err_str}"
                     )
 
-                is_server_heavy = any(k in err_lower for k in [
-                    "503", "429", "overloaded", "unavailable", "heavy", "quota",
-                    "resource_exhausted", "deadline", "busy", "timeout", "internal", "500", "504",
-                    "404", "not found"
+                is_model_gone = ("404" in err_lower or "not found" in err_lower)
+                is_quota_zero = ("429" in err_lower or "quota" in err_lower or "resource_exhausted" in err_lower)
+                is_transient_503 = any(k in err_lower for k in [
+                    "503", "overloaded", "unavailable", "heavy",
+                    "deadline", "busy", "timeout", "internal", "500", "504",
                 ])
+                is_server_heavy = is_transient_503 or is_quota_zero or is_model_gone
                 warn_msg = f"Model '{active_model}' attempt {attempt}/{max_retries} failed: {err_str}"
                 print(f"[Gemini API Attempt {attempt}/{max_retries} with {active_model} Failed]: {err_str}")
                 if status_callback:
@@ -223,15 +232,17 @@ def analyze_multimodal_lecture(
                             model_chain.append(extra_m)
                     emergency_appended = True
 
-                if is_server_heavy and attempt < max_retries and not ("404" in err_lower or "not found" in err_lower):
-                    wait_secs = 1.2 * attempt
+                # 404 NOT_FOUND or 429 quota limit on a pool -> immediately fail over to the next model
+                if is_model_gone or is_quota_zero or not is_transient_503:
+                    break
+
+                if is_transient_503 and attempt < max_retries:
+                    wait_secs = 1.1 * attempt + random.uniform(0.1, 0.45)
                     wait_msg = f"Server busy on '{active_model}'. Retrying attempt {attempt+1}/{max_retries} in {wait_secs:.1f} seconds..."
                     print(f"[Retry] {wait_msg}")
                     if status_callback:
                         status_callback(wait_msg)
                     time.sleep(wait_secs)
-                elif not is_server_heavy or ("404" in err_lower or "not found" in err_lower):
-                    break
 
         idx += 1
         if idx < len(model_chain):
@@ -239,6 +250,29 @@ def analyze_multimodal_lecture(
             print(f"[Gemini Client] {switch_msg}")
             if status_callback:
                 status_callback(switch_msg)
+
+    # Final cool-down recovery pass if transient 503 spikes hit across models
+    if max_retries >= 2 and any("503" in e or "unavailable" in e.lower() for e in model_errors):
+        time.sleep(2.5)
+        for recovery_model in ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.5-flash"):
+            if recovery_model not in model_chain:
+                continue
+            try:
+                sdk_kwargs = {"audio_mime": audio_mime}
+                if max_output_tokens is not None:
+                    sdk_kwargs["max_output_tokens"] = max_output_tokens
+                result = _call_with_genai_sdk(
+                    resolved_key,
+                    recovery_model,
+                    image_paths,
+                    audio_path,
+                    prompt,
+                    **sdk_kwargs,
+                )
+                print(f"[Gemini Client] Cool-down recovery succeeded with '{recovery_model}'!")
+                return result
+            except Exception as rec_err:
+                model_errors.append(f"{recovery_model} (recovery): {rec_err}")
 
     raise RuntimeError(
         f"All Gemini models in fallback chain ({model_chain}) failed. "
@@ -345,7 +379,7 @@ def _call_with_genai_sdk(
     }
     if max_output_tokens is not None:
         config_kwargs["max_output_tokens"] = max_output_tokens
-    elif any(v in model_name for v in ["2.5", "3.5", "3.8"]):
+    elif any(v in model_name for v in ["2.5", "3.1", "3.5", "3.6", "3.7", "3.8", "4"]):
         config_kwargs["max_output_tokens"] = 65536
 
     config = types.GenerateContentConfig(**config_kwargs)
