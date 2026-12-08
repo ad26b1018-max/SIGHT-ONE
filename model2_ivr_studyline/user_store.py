@@ -121,6 +121,7 @@ class UserStore:
                         two_sentence_summary TEXT NOT NULL DEFAULT '',
                         lesson_json TEXT NOT NULL,
                         practice_json TEXT,
+                        media_json TEXT,
                         source_type TEXT NOT NULL DEFAULT 'live',
                         duration_sec INTEGER NOT NULL DEFAULT 0,
                         snap_count INTEGER NOT NULL DEFAULT 0,
@@ -132,6 +133,9 @@ class UserStore:
                         ON user_lectures(user_id, created_at DESC);
                     """
                 )
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(user_lectures)").fetchall()}
+                if "media_json" not in cols:
+                    conn.execute("ALTER TABLE user_lectures ADD COLUMN media_json TEXT")
 
     def _maybe_restore_from_upstash(self):
         """Restore SQLite database snapshot from Upstash Redis on empty boot if configured."""
@@ -277,6 +281,7 @@ class UserStore:
         user_id: int,
         lesson_data: Dict[str, Any],
         practice_data: Optional[Dict[str, Any]] = None,
+        media_meta: Optional[Dict[str, Any]] = None,
         source_type: str = "live",
         duration_sec: int = 0,
         snap_count: int = 0,
@@ -287,6 +292,7 @@ class UserStore:
         now = time.time()
         lesson_str = json.dumps(lesson_data, ensure_ascii=False)
         practice_str = json.dumps(practice_data, ensure_ascii=False) if practice_data else None
+        media_str = json.dumps(media_meta, ensure_ascii=False) if media_meta else None
 
         with self._lock:
             with self._connect() as conn:
@@ -294,9 +300,9 @@ class UserStore:
                     """
                     INSERT INTO user_lectures (
                         user_id, lesson_title, subject_area, two_sentence_summary,
-                        lesson_json, practice_json, source_type, duration_sec, snap_count, created_at
+                        lesson_json, practice_json, media_json, source_type, duration_sec, snap_count, created_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         int(user_id),
@@ -305,6 +311,7 @@ class UserStore:
                         summary,
                         lesson_str,
                         practice_str,
+                        media_str,
                         source_type,
                         int(duration_sec or 0),
                         int(snap_count or 0),
@@ -319,9 +326,27 @@ class UserStore:
         return self._lecture_summary(row)
 
     @staticmethod
+    def _parse_media(row: sqlite3.Row) -> Dict[str, Any]:
+        raw = row["media_json"] if "media_json" in row.keys() else None
+        if not raw:
+            return {"original_audio": None, "original_audio_mime": "", "images": []}
+        try:
+            parsed = json.loads(raw)
+            orig = parsed.get("original_audio") or parsed.get("original_audio_file")
+            imgs = list(parsed.get("images") or parsed.get("captured_images") or [])
+            return {
+                "original_audio": orig,
+                "original_audio_mime": parsed.get("original_audio_mime") or "",
+                "images": imgs,
+            }
+        except Exception:
+            return {"original_audio": None, "original_audio_mime": "", "images": []}
+
+    @staticmethod
     def _lecture_summary(row: sqlite3.Row) -> Dict[str, Any]:
         created_ts = float(row["created_at"])
         dt = datetime.fromtimestamp(created_ts)
+        media = UserStore._parse_media(row)
         return {
             "id": row["id"],
             "user_id": row["user_id"],
@@ -330,8 +355,10 @@ class UserStore:
             "two_sentence_summary": row["two_sentence_summary"],
             "source_type": row["source_type"],
             "duration_sec": row["duration_sec"],
-            "snap_count": row["snap_count"],
+            "snap_count": max(int(row["snap_count"] or 0), len(media["images"])),
             "has_practice": bool(row["practice_json"]),
+            "has_original_audio": bool(media.get("original_audio")),
+            "captured_images": media.get("images", []),
             "created_at": created_ts,
             "created_display": dt.strftime("%b %d, %I:%M %p"),
         }
@@ -370,7 +397,21 @@ class UserStore:
         item = self._lecture_summary(row)
         item["lesson_data"] = json.loads(row["lesson_json"])
         item["practice_data"] = json.loads(row["practice_json"]) if row["practice_json"] else None
+        item["media"] = self._parse_media(row)
         return item
+
+    def update_lecture_media(self, user_id: int, lecture_id: int, media_meta: Dict[str, Any]) -> bool:
+        media_str = json.dumps(media_meta, ensure_ascii=False)
+        with self._lock:
+            with self._connect() as conn:
+                cur = conn.execute(
+                    "UPDATE user_lectures SET media_json = ? WHERE id = ? AND user_id = ?",
+                    (media_str, int(lecture_id), int(user_id)),
+                )
+                updated = cur.rowcount > 0
+        if updated:
+            self._sync_to_upstash_async()
+        return updated
 
     def update_lecture_practice(self, user_id: int, lecture_id: int, practice_data: Dict[str, Any]) -> bool:
         practice_str = json.dumps(practice_data, ensure_ascii=False)

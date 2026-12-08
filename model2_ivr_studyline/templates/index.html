@@ -7,442 +7,870 @@
 
   <!-- PWA Metadata -->
   <link rel="manifest" href="/manifest.json" />
-  <meta name="theme-color" content="#1E3A5F" />
+  <meta name="theme-color" content="#6c4ef6" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="Sight One" />
   <link rel="apple-touch-icon" href="/static/icons/icon-192.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
 
-  <!-- Editorial Human Typography -->
+  <!-- Crisp Human-Readable UI Typography -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Source+Serif+4:opsz,wght@8..60,500;8..60,600;8..60,700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
 
-  <link rel="stylesheet" href="/static/style.css?v={{ asset_version or '20261208c' }}" />
+  <link rel="stylesheet" href="/static/style.css?v={{ asset_version or '20261208d' }}" />
 </head>
-<body data-authenticated="{{ 'true' if current_user else 'false' }}" data-active-lecture-id="{{ active_lecture_id or '' }}">
-  <header class="topbar">
-    <div class="topbar-inner">
-      <a href="/" class="brand">
-        <img src="/static/icons/icon-192.png" alt="Sight One" />
-        <div>
-          <h1 class="brand-title">Sight One</h1>
-          <p class="brand-sub">Classroom capture, personal study library, and 2G phone study line</p>
-        </div>
-      </a>
+{% set active_page = initial_page or 'dashboard' %}
+{% set audio_prefix = '/api/my-lectures/' ~ active_lecture_id ~ '/audio' if active_lecture_id else '/audio' %}
+{% set pdf_prefix = '/api/my-lectures/' ~ active_lecture_id ~ '/pdf' if active_lecture_id else '/download/pdf' %}
+{% set orig_audio_url = '/api/my-lectures/' ~ active_lecture_id ~ '/original-audio' if active_lecture_id else '/api/latest-media/original-audio' %}
+{% set img_url_prefix = '/api/my-lectures/' ~ active_lecture_id ~ '/images/' if active_lecture_id else '/api/latest-media/images/' %}
+{% set media_obj = active_media or {} %}
+{% set saved_count = user_lectures|length if user_lectures else 0 %}
+{% set snaps_total = user_stats.total_snaps if user_stats else (media_obj.images|length if media_obj.images else 0) %}
 
-      <div class="top-actions">
-        <span class="pill-live"><span class="status-dot" aria-hidden="true"></span>IVR Line Active</span>
-        {% if current_user %}
-          <a href="/login?switch=1" class="user-chip" title="Signed in as {{ current_user.full_name }}">
-            <span class="avatar-circle">{{ current_user.initials }}</span>
-            <span>{{ current_user.full_name }}</span>
+<body
+  data-authenticated="{{ 'true' if current_user else 'false' }}"
+  data-active-lecture-id="{{ active_lecture_id or '' }}"
+  data-initial-page="{{ active_page }}"
+>
+  <div id="sidebarBackdrop" class="sidebar-backdrop"></div>
+
+  <div class="app-shell">
+    <!-- ================================================================ -->
+    <!-- LEFT SIDEBAR NAVIGATION                                          -->
+    <!-- ================================================================ -->
+    <aside id="appSidebar" class="sidebar" aria-label="Sight One Navigation">
+      <div>
+        <div class="sidebar-top">
+          <a href="/" class="brand" data-page-nav="dashboard">
+            <img src="/static/icons/icon-192.png" alt="Sight One" />
+            <div>
+              <div class="brand-title">Sight One</div>
+              <div class="brand-sub">Study Studio</div>
+            </div>
           </a>
-          <a href="/auth/logout" class="btn btn-secondary btn-sm" style="text-decoration: none;">Sign Out</a>
-        {% else %}
-          <a href="/login" class="btn btn-accent btn-sm" style="text-decoration: none;">Sign In</a>
-          <a href="/login?mode=register" class="btn btn-secondary btn-sm" style="text-decoration: none;">Create Account</a>
-        {% endif %}
-        <button id="installAppBtn" class="btn btn-install btn-sm hidden" type="button">Install App</button>
-        <button id="contrastToggleBtn" class="btn btn-secondary btn-sm" type="button">High Contrast</button>
-      </div>
-    </div>
-  </header>
-
-  <main class="container">
-    <!-- iOS Install Banner -->
-    <div id="iosInstallHint" class="alert alert-info hidden" style="margin-bottom: 16px;">
-      <strong>Install on iPhone or iPad:</strong> Tap Share in Safari and select <strong>Add to Home Screen</strong>.
-    </div>
-
-    <!-- ================================================================ -->
-    <!-- HANDS-FREE VOICE CONTROLS                                        -->
-    <!-- ================================================================ -->
-    <section id="voiceHudSection" class="voice-hud" aria-label="Sight One Hands-Free Voice Controls">
-      <div class="voice-hud-top">
-        <div class="voice-hud-title">
-          <span class="mic-indicator" aria-hidden="true"></span>
-          <span>Voice Controls</span>
-        </div>
-        <div id="voiceStatusBadge" class="voice-badge voice-standby">
-          Starting voice listener...
-        </div>
-      </div>
-
-      <div id="voiceTranscriptBox" class="voice-transcript" aria-live="polite">
-        Say "Start recording", "Capture board", "Stop recording", "Read summary", or "Listen file"...
-      </div>
-
-      <div class="voice-controls">
-        <button id="toggleVoiceBtn" class="btn btn-voice" type="button">Voice Active</button>
-        <button id="readCommandsBtn" class="btn btn-secondary" type="button">Read Commands Aloud</button>
-        <label class="voice-checkbox">
-          <input id="wakeWordOnlyCheckbox" type="checkbox" />
-          Require "Sight One" wake word
-        </label>
-      </div>
-
-      <div class="voice-hints">
-        <span><strong>Record:</strong> <code>"Start recording"</code> / <code>"Start lecture"</code></span>
-        <span><strong>Board:</strong> <code>"Capture board"</code> / <code>"Take photo"</code></span>
-        <span><strong>Publish:</strong> <code>"Stop recording"</code> / <code>"Finish lecture"</code></span>
-        <span><strong>Study:</strong> <code>"Listen file"</code> / <code>"Read summary"</code> / <code>"Practice questions"</code> / <code>"Say the generated question"</code></span>
-        <span><strong>Save:</strong> <code>"Download audio"</code> / <code>"Download PDF"</code> / <code>"Download complete PDF"</code> / <code>"Download practice"</code> / <code>"Download question MP3"</code></span>
-      </div>
-    </section>
-
-    <!-- ================================================================ -->
-    <!-- PERSONAL SAVED LECTURES LIBRARY (PER-USER RECORD)                -->
-    <!-- ================================================================ -->
-    <section id="librarySection" class="card library-card" aria-labelledby="libraryHeading">
-      <div class="library-header">
-        <div>
-          <div class="section-eyebrow">
-            {% if current_user %}Personal Account · @{{ current_user.username }}{% else %}Personal Archive{% endif %}
-          </div>
-          <h2 id="libraryHeading" class="card-title">My Captured Lectures</h2>
+          <button id="closeSidebarBtn" class="sidebar-close-btn" type="button" aria-label="Close sidebar">✕</button>
         </div>
 
-        {% if current_user %}
-          <div class="library-controls">
-            <input id="librarySearchInput" class="library-search" type="search" placeholder="Search saved lectures..." aria-label="Search saved lectures" />
-            <span id="libraryCountBadge" class="badge">{{ user_lectures|length }} saved</span>
-          </div>
-        {% endif %}
-      </div>
+        <div class="sidebar-group-label">Overview</div>
+        <nav class="sidebar-nav">
+          <button class="sidebar-link {% if active_page == 'dashboard' %}active{% endif %}" type="button" data-page-nav="dashboard">
+            <span class="sidebar-icon" aria-hidden="true">🏠</span>
+            <span>Dashboard</span>
+          </button>
+          <button class="sidebar-link {% if active_page == 'studio' %}active{% endif %}" type="button" data-page-nav="studio">
+            <span class="sidebar-icon" aria-hidden="true">🎥</span>
+            <span>Live Studio</span>
+          </button>
+          <button class="sidebar-link {% if active_page == 'library' %}active{% endif %}" type="button" data-page-nav="library">
+            <span class="sidebar-icon" aria-hidden="true">📚</span>
+            <span>My Lectures</span>
+            <span id="sidebarLibraryCount" class="sidebar-badge">{{ saved_count }}</span>
+          </button>
+          <button class="sidebar-link {% if active_page == 'notes' %}active{% endif %}" type="button" data-page-nav="notes">
+            <span class="sidebar-icon" aria-hidden="true">🎧</span>
+            <span>Study Notes</span>
+          </button>
+          <button class="sidebar-link {% if active_page == 'practice' %}active{% endif %}" type="button" data-page-nav="practice">
+            <span class="sidebar-icon" aria-hidden="true">📝</span>
+            <span>Practice Sheet</span>
+          </button>
+          <button class="sidebar-link {% if active_page == 'voice' %}active{% endif %}" type="button" data-page-nav="voice">
+            <span class="sidebar-icon" aria-hidden="true">🎙️</span>
+            <span>Voice &amp; IVR</span>
+          </button>
+        </nav>
 
-      {% if current_user %}
-        <div id="myLecturesGrid" class="library-grid">
-          {% if user_lectures %}
-            {% for item in user_lectures %}
-              <article class="lecture-card {% if active_lecture_id == item.id %}active-record{% endif %}" data-lecture-id="{{ item.id }}">
-                <div class="lecture-card-top">
-                  <span class="subject-pill">{{ item.subject_area }}</span>
-                  <span class="lecture-date">{{ item.created_display }}</span>
-                </div>
-                <h3 class="lecture-card-title">{{ item.lesson_title }}</h3>
-                <p class="lecture-card-summary">{{ item.two_sentence_summary or 'Open to view explanation, audio, or PDF.' }}</p>
-                <div class="lecture-card-actions">
-                  <button class="btn btn-accent btn-xs open-saved-btn" type="button" data-lecture-id="{{ item.id }}">Open</button>
-                  <a class="btn btn-secondary btn-xs" href="/api/my-lectures/{{ item.id }}/audio/3?download=1" style="text-decoration: none;">MP3</a>
-                  <a class="btn btn-secondary btn-xs" href="/api/my-lectures/{{ item.id }}/pdf/all" style="text-decoration: none;">PDF</a>
-                  <button class="btn btn-secondary btn-xs delete-saved-btn" type="button" data-lecture-id="{{ item.id }}">Delete</button>
-                </div>
-              </article>
-            {% endfor %}
-          {% else %}
-            <div class="empty-library-box">
-              <span>No captures saved under <strong>@{{ current_user.username }}</strong> yet. Record or upload a lecture below to keep your personal copy here.</span>
-            </div>
-          {% endif %}
-        </div>
-      {% else %}
-        <div class="empty-library-box">
-          <span>Sign in so everything you record and upload stays saved privately in your own account (separate from the public IVR phone line).</span>
-          <div style="display: flex; gap: 8px;">
-            <a href="/login" class="btn btn-accent btn-sm" style="text-decoration: none;">Sign In</a>
-            <a href="/login?mode=register" class="btn btn-secondary btn-sm" style="text-decoration: none;">Create Account</a>
-          </div>
-        </div>
-      {% endif %}
-    </section>
-
-    <!-- Mobile View Toggle -->
-    <nav class="mobile-switcher" aria-label="Dashboard sections">
-      <button id="navTeacherBtn" class="btn btn-secondary active" type="button">Live Studio</button>
-      <button id="navStudentBtn" class="btn btn-secondary" type="button">Student Notes</button>
-    </nav>
-
-    <div class="dashboard-grid">
-      <!-- ================================================================ -->
-      <!-- SECTION 1: LIVE CAMERA + MIC STUDIO (+ COLLAPSIBLE FALLBACK)     -->
-      <!-- ================================================================ -->
-      <section id="teacherSection" class="card" aria-labelledby="teacherHeading">
-        <div class="section-eyebrow">Instructor Desk</div>
-        <h2 id="teacherHeading" class="card-title">Classroom Studio</h2>
-        <p class="card-desc">
-          Point your camera toward the board and press or say <strong>"Start recording"</strong>.
+        <div class="sidebar-account-box">
           {% if current_user %}
-            Captures save directly to <strong>@{{ current_user.username }}</strong> when you stop.
+            <div class="sidebar-account-row">
+              <span class="avatar-circle">{{ current_user.initials }}</span>
+              <div class="sidebar-account-meta">
+                <div class="sidebar-account-name">{{ current_user.full_name }}</div>
+                <div class="sidebar-account-sub">@{{ current_user.username }} · {{ current_user.role }}</div>
+              </div>
+            </div>
           {% else %}
-            Audio and periodic board snapshots are published directly when you stop.
+            <div class="sidebar-account-name">Guest Study Mode</div>
+            <div class="sidebar-account-sub" style="margin: 3px 0 8px;">Sign in to save every captured audio and photo privately.</div>
+            <a href="/login" class="btn btn-primary btn-xs" style="width: 100%;">Sign In</a>
           {% endif %}
-        </p>
-
-        <!-- Live Studio Status -->
-        <div id="studioRecBanner" class="rec-banner rec-standby" role="status" aria-live="polite">
-          <span id="studioRecStatusText">Standby — Ready to record</span>
-          <span id="studioRecMetrics" class="rec-metrics">00:00 • 0 Snaps</span>
         </div>
+      </div>
 
-        <!-- Live Rear Camera Preview -->
-        <div class="camera-stage">
-          <video id="liveCameraVideo" autoplay playsinline muted></video>
-          <div id="cameraPlaceholder" class="camera-placeholder">
-            Camera preview opens when you choose <strong>Preview Cam</strong> or <strong>Start Recording</strong>.
-          </div>
-          <canvas id="captureCanvas" width="800" height="600" class="hidden"></canvas>
-        </div>
-
-        <!-- Auto-Capture & Camera Options -->
-        <div class="studio-options">
-          <label class="inline-check">
-            <input id="autoCaptureToggle" type="checkbox" checked />
-            Auto-capture board
-          </label>
-          <select id="autoCaptureInterval" aria-label="Auto-capture interval" class="compact-select">
-            <option value="10">Every 10s</option>
-            <option value="15" selected>Every 15s</option>
-            <option value="30">Every 30s</option>
-          </select>
-          <button id="flipCameraBtn" class="btn btn-secondary btn-sm" type="button">Flip Camera</button>
-          <button id="previewCameraBtn" class="btn btn-secondary btn-sm" type="button">Preview Cam</button>
-        </div>
-
+      <div class="sidebar-bottom">
+        <div class="sidebar-group-label" style="padding-top: 2px;">Settings</div>
+        <button id="contrastToggleBtn" class="sidebar-link" type="button">
+          <span class="sidebar-icon" aria-hidden="true">◐</span>
+          <span id="contrastToggleLabel">High Contrast</span>
+        </button>
+        <button id="installAppBtn" class="sidebar-link hidden" type="button">
+          <span class="sidebar-icon" aria-hidden="true">⬇</span>
+          <span>Install App</span>
+        </button>
         {% if current_user %}
-          <label class="inline-check" style="margin-bottom: 12px; color: var(--muted); font-size: 0.85rem;">
-            <input id="publishToIvrToggle" type="checkbox" />
-            Also publish to Public 2G IVR Phone Line (unchecked keeps capture private to your login)
-          </label>
+          <a href="/login?switch=1" class="sidebar-link">
+            <span class="sidebar-icon" aria-hidden="true">⇄</span>
+            <span>Switch Account</span>
+          </a>
+          <a href="/auth/logout" class="sidebar-link" style="color: var(--record-red);">
+            <span class="sidebar-icon" aria-hidden="true">⎋</span>
+            <span>Sign Out</span>
+          </a>
+        {% else %}
+          <a href="/login?mode=register" class="sidebar-link">
+            <span class="sidebar-icon" aria-hidden="true">＋</span>
+            <span>Create Account</span>
+          </a>
         {% endif %}
+      </div>
+    </aside>
 
-        <!-- Primary Studio Controls -->
-        <div class="studio-btn-row">
-          <button id="startLiveBtn" class="btn btn-start" type="button">Start Recording</button>
-          <button id="snapBoardBtn" class="btn btn-snap" type="button" disabled>Snap Board</button>
-          <button id="stopLiveBtn" class="btn btn-stop" type="button" disabled>Stop &amp; Publish</button>
-        </div>
-
-        <!-- Captured Snapshots Strip -->
-        <div id="capturedGallerySection" class="captured-gallery hidden">
-          <div class="captured-header">
-            <strong id="capturedCountLabel">Captured Board Snapshots (0)</strong>
-            <button id="clearSnapsBtn" class="btn btn-secondary btn-xs" type="button">Clear</button>
-          </div>
-          <div id="capturedThumbs" class="thumbs-grid"></div>
-        </div>
-
-        <!-- Zero-Loss Retry Panel (Shown if upload fails) -->
-        <div id="liveRetryBox" class="alert alert-error hidden">
-          <div><strong>Upload paused — your audio recording and board photos are safely preserved in memory.</strong></div>
-          <button id="retryLiveUploadBtn" class="btn btn-primary" type="button" style="margin-top: 10px;">Retry Upload &amp; Process</button>
-        </div>
-
-        <div id="uploadStatusAlert" class="alert hidden" role="status" aria-live="polite"></div>
-
-        <!-- Collapsible Manual Upload Fallback -->
-        <details class="manual-fallback">
-          <summary>Manual Upload (Optional — Photo, Audio File, or Pasted Notes)</summary>
-          <form id="teacherUploadForm" enctype="multipart/form-data" style="margin-top: 14px;">
-            <div class="form-group">
-              <label for="lessonTitleInput">Lecture topic or title (optional)</label>
-              <input id="lessonTitleInput" name="lesson_title" type="text" placeholder="e.g., Newton's Laws of Motion or Wave Optics" />
-            </div>
-
-            <div class="form-group">
-              <label for="boardImageInput">Board photos (optional)</label>
-              <input id="boardImageInput" name="images" type="file" accept="image/*" multiple />
-              <img id="boardImagePreview" class="image-preview hidden" alt="Selected board snapshot preview" />
-            </div>
-
-            <div class="form-group">
-              <label for="lectureAudioInput">Audio file (optional — MP3, WAV, M4A, OGG)</label>
-              <input id="lectureAudioInput" name="audio" type="file" accept="audio/*" />
-            </div>
-
-            <div class="form-group">
-              <label for="notesTextInput">Paste lecture notes or transcript (optional)</label>
-              <textarea id="notesTextInput" name="notes_text" placeholder="Paste class notes, formulas, or spoken transcript here..."></textarea>
-            </div>
-
-            <div class="form-group">
-              <label for="modelSelectInput">Processing model</label>
-              <select id="modelSelectInput" name="model_name">
-                <option value="gemini-3.5-flash-lite" selected>Gemini 3.5 Flash Lite (Auto-fallback on busy)</option>
-                <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
-                <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
-              </select>
-            </div>
-
-            <button id="uploadSubmitBtn" class="btn btn-primary" type="submit">
-              Process &amp; Publish Manual Files
-            </button>
-          </form>
-        </details>
-      </section>
-
-      <!-- ================================================================ -->
-      <!-- SECTION 2: STUDENT VIEW                                          -->
-      <!-- ================================================================ -->
-      <section id="studentSection" class="card mobile-hidden" aria-labelledby="studentHeading" data-version="{{ version }}">
-        <div class="lesson-header">
-          <div>
-            <div class="section-eyebrow" id="studentHeading">
-              {% if active_lecture_id %}Personal Lecture #{{ active_lecture_id }}{% else %}Student Study View{% endif %}
-            </div>
-            <h2 id="studentLessonTitle" class="lesson-title">{{ lesson.get('lesson_title', 'Classroom Lecture') }}</h2>
-          </div>
-          <div class="lesson-meta-actions">
-            <span id="studentSubjectBadge" class="badge">{{ lesson.get('subject_area', 'General') }}</span>
-            <button id="syncLatestBtn" class="btn btn-secondary btn-sm" type="button">Sync Latest</button>
+    <!-- ================================================================ -->
+    <!-- MAIN WORKSPACE                                                   -->
+    <!-- ================================================================ -->
+    <div class="workspace-main">
+      <!-- Persistent Top Utility Bar -->
+      <header class="topbar-utility">
+        <div class="utility-left">
+          <button id="openSidebarBtn" class="mobile-menu-btn" type="button" aria-label="Open navigation menu">☰ Menu</button>
+          <div class="global-search-wrap">
+            <span class="global-search-icon" aria-hidden="true">🔍</span>
+            <input
+              id="globalSearchInput"
+              class="global-search-input"
+              type="search"
+              placeholder="Search your lectures, subjects, or board notes..."
+              aria-label="Search lectures"
+            />
           </div>
         </div>
-        <div id="studentSyncStatus" class="sync-status-line"></div>
 
-        <div class="speed-row" role="group" aria-label="Audio playback speed">
-          <span class="speed-label">Playback speed</span>
-          <button class="speed-chip active" type="button" data-rate="1.0">1.0x</button>
-          <button class="speed-chip" type="button" data-rate="1.25">1.25x</button>
-          <button class="speed-chip" type="button" data-rate="1.5">1.5x</button>
-          <button class="speed-chip" type="button" data-rate="1.75">1.75x</button>
-          <button class="speed-chip" type="button" data-rate="2.0">2.0x</button>
-          <button id="stopSpeechBtn" class="btn btn-secondary btn-sm" type="button">Stop Audio</button>
+        <div class="utility-right">
+          <button id="voiceMiniPill" class="voice-mini-pill" type="button" title="Open Voice &amp; IVR Controls">
+            <span class="pill-dot" aria-hidden="true"></span>
+            <span id="voiceMiniText">Voice Ready</span>
+          </button>
+          <span class="pill-live"><span class="status-dot" aria-hidden="true"></span>2G IVR Active</span>
+          {% if current_user %}
+            <a href="/login?switch=1" class="user-chip" title="Signed in as {{ current_user.full_name }}">
+              <span class="avatar-circle">{{ current_user.initials }}</span>
+              <span>{{ current_user.full_name }}</span>
+            </a>
+          {% else %}
+            <a href="/login" class="btn btn-primary btn-sm">Sign In</a>
+          {% endif %}
+        </div>
+      </header>
+
+      <main class="workspace-content">
+        <!-- iOS Install Banner -->
+        <div id="iosInstallHint" class="alert alert-info hidden" style="margin-bottom: 16px;">
+          <strong>Install on iPhone or iPad:</strong> Tap Share in Safari and select <strong>Add to Home Screen</strong>.
         </div>
 
-        <!-- Tabs matching Dialpad Keys 1, 2, 3 -->
-        <div class="tabs" role="tablist">
-          <button class="tab-btn active" type="button" role="tab" aria-selected="true" data-tab="3">Key 3 · Short Summary</button>
-          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="1">Key 1 · Full Explanation</button>
-          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="2">Key 2 · Diagrams &amp; Images</button>
-        </div>
-
-        {% set audio_prefix = '/api/my-lectures/' ~ active_lecture_id ~ '/audio' if active_lecture_id else '/audio' %}
-        {% set pdf_prefix = '/api/my-lectures/' ~ active_lecture_id ~ '/pdf' if active_lecture_id else '/download/pdf' %}
-
-        <!-- Panel 3: Summary -->
-        <div id="panel-3" class="tab-panel active" role="tabpanel">
-          <div class="audio-box">
-            <div class="audio-box-header">
-              <strong>Short Lecture Summary Audio (Key 3)</strong>
-              <button class="btn btn-secondary btn-sm" type="button" data-speak-target="key3Content">Read Aloud</button>
-            </div>
-            <audio id="audioPlayer3" controls preload="none" src="{{ audio_prefix }}/3?v={{ version }}"></audio>
-          </div>
-          <div class="download-row">
-            <a id="dlAudio3" class="btn btn-download" href="{{ audio_prefix }}/3?download=1&amp;v={{ version }}" download="SightOne_AI_Short_Summary.mp3">Download AI Audio Explanation (MP3)</a>
-            <a id="dlPdf3" class="btn btn-secondary" href="{{ pdf_prefix }}/3?v={{ version }}" download="SightOne_AI_Short_Summary.pdf">Download AI Notes (PDF)</a>
-          </div>
-          <div id="key3Content" class="content-box">{{ summary_display }}</div>
-        </div>
-
-        <!-- Panel 1: Full Explanation -->
-        <div id="panel-1" class="tab-panel" role="tabpanel">
-          <div class="audio-box">
-            <div class="audio-box-header">
-              <strong>Complete Class Explanation Audio (Key 1 — Uncapped)</strong>
-              <button class="btn btn-secondary btn-sm" type="button" data-speak-target="key1Content">Read Aloud</button>
-            </div>
-            <audio id="audioPlayer1" controls preload="none" src="{{ audio_prefix }}/1?v={{ version }}"></audio>
-          </div>
-          <div class="download-row">
-            <a id="dlAudio1" class="btn btn-download" href="{{ audio_prefix }}/1?download=1&amp;v={{ version }}" download="SightOne_AI_Full_Explanation.mp3">Download AI Audio Explanation (MP3)</a>
-            <a id="dlPdf1" class="btn btn-secondary" href="{{ pdf_prefix }}/1?v={{ version }}" download="SightOne_AI_Full_Explanation.pdf">Download AI Notes (PDF)</a>
-          </div>
-          <div id="key1Content" class="content-box">{{ full_display }}</div>
-        </div>
-
-        <!-- Panel 2: Important Image & Diagram Explanations -->
-        <div id="panel-2" class="tab-panel" role="tabpanel">
-          <div class="audio-box">
-            <div class="audio-box-header">
-              <strong>Shapes, Diagrams, Graphs &amp; Images Audio (Key 2)</strong>
-              <button class="btn btn-secondary btn-sm" type="button" data-speak-target="key2Content">Read Aloud</button>
-            </div>
-            <audio id="audioPlayer2" controls preload="none" src="{{ audio_prefix }}/2?v={{ version }}"></audio>
-          </div>
-          <div class="download-row">
-            <a id="dlAudio2" class="btn btn-download" href="{{ audio_prefix }}/2?download=1&amp;v={{ version }}" download="SightOne_AI_Image_Explanation.mp3">Download AI Audio Explanation (MP3)</a>
-            <a id="dlPdf2" class="btn btn-secondary" href="{{ pdf_prefix }}/2?v={{ version }}" download="SightOne_AI_Image_Explanation.pdf">Download AI Notes (PDF)</a>
-          </div>
-          <div id="key2Content">
-            {% set diagrams = lesson.get('spatial_diagrams', []) %}
-            {% if diagrams %}
-              {% for d in diagrams %}
-                <div class="diagram-item">
-                  <h4>{{ d.get('figure_type', 'Figure') }} {{ loop.index }}: {{ d.get('diagram_name', 'Visual Item') }}</h4>
-                  <p><strong>Overall Layout:</strong> {{ d.get('spatial_overview', '') }}</p>
-                  {% if d.get('clock_step_by_step') %}
-                    <ul>
-                      {% for step in d.get('clock_step_by_step', []) %}
-                        <li>{{ step }}</li>
-                      {% endfor %}
-                    </ul>
-                  {% endif %}
-                  <p><strong>Tactile Tracing Guide:</strong> {{ d.get('tactile_mental_walkthrough', '') }}</p>
+        <!-- ============================================================ -->
+        <!-- PAGE 1: DASHBOARD HOME                                       -->
+        <!-- ============================================================ -->
+        <section id="page-dashboard" class="app-page {% if active_page == 'dashboard' %}active{% endif %}" data-page="dashboard">
+          <div class="dashboard-columns">
+            <div>
+              <!-- Violet Hero Banner (Studypad style) -->
+              <div class="hero-banner">
+                <div class="hero-eyebrow">Classroom Capture &amp; Audio Study Line</div>
+                <h1 class="hero-title">Capture Whiteboards &amp; Lectures Effortlessly</h1>
+                <p class="hero-sub">
+                  Record class audio, snap board diagrams, generate spoken lessons + PDFs, and revisit every recording from any device.
+                </p>
+                <div class="hero-cta-row">
+                  <button id="heroStartBtn" class="btn btn-hero-dark" type="button">Start Recording Class →</button>
+                  <button id="heroLibraryBtn" class="btn btn-hero-ghost" type="button">Open My Lectures &amp; Media</button>
                 </div>
-              {% endfor %}
+              </div>
+
+              <!-- 3 Quick Action Feature Tiles -->
+              <div class="quick-tiles-row">
+                <button class="quick-tile" type="button" data-page-nav="studio">
+                  <span class="tile-icon" aria-hidden="true">🎥</span>
+                  <div>
+                    <div class="tile-meta-label">Capture Desk</div>
+                    <div class="tile-meta-title">Live Camera &amp; Mic</div>
+                  </div>
+                </button>
+                <button class="quick-tile" type="button" data-page-nav="library">
+                  <span class="tile-icon teal" aria-hidden="true">🖼️</span>
+                  <div>
+                    <div class="tile-meta-label">All Audio &amp; Photos</div>
+                    <div class="tile-meta-title">My Lectures &amp; Media</div>
+                  </div>
+                </button>
+                <button class="quick-tile" type="button" data-page-nav="practice">
+                  <span class="tile-icon amber" aria-hidden="true">✍️</span>
+                  <div>
+                    <div class="tile-meta-label">Revision Quiz</div>
+                    <div class="tile-meta-title">Practice Worksheets</div>
+                  </div>
+                </button>
+              </div>
+
+              <!-- Continue Studying / Recent Lectures Cards -->
+              <div class="section-heading-bar">
+                <h2 class="section-heading-title">Continue Studying</h2>
+                <button class="section-link-btn" type="button" data-page-nav="library">View all lectures →</button>
+              </div>
+
+              <div id="dashboardRecentGrid" class="library-grid" style="margin-bottom: 20px;">
+                {% if current_user and user_lectures %}
+                  {% for item in user_lectures[:3] %}
+                    <article class="lecture-card {% if active_lecture_id == item.id %}active-record{% endif %}" data-lecture-id="{{ item.id }}">
+                      <div class="lecture-card-top">
+                        <span class="subject-pill">{{ item.subject_area }}</span>
+                        <span class="lecture-date">{{ item.created_display }}</span>
+                      </div>
+                      <h3 class="lecture-card-title">{{ item.lesson_title }}</h3>
+                      <p class="lecture-card-summary">{{ item.two_sentence_summary or 'Open to listen to original & AI audio or inspect captured board images.' }}</p>
+                      <div class="lecture-media-badges">
+                        {% if item.has_original_audio %}<span class="media-tag">🎙️ Original Audio</span>{% endif %}
+                        {% if item.captured_images %}<span class="media-tag">📷 {{ item.captured_images|length }} Photos</span>{% endif %}
+                        <span class="media-tag">🎧 3 AI Audios</span>
+                      </div>
+                      <div class="lecture-card-actions">
+                        <button class="btn btn-accent btn-xs open-saved-btn" type="button" data-lecture-id="{{ item.id }}">Open Media &amp; Audio</button>
+                        <button class="btn btn-secondary btn-xs open-notes-btn" type="button" data-lecture-id="{{ item.id }}">Notes</button>
+                      </div>
+                    </article>
+                  {% endfor %}
+                {% else %}
+                  <div class="empty-library-box" style="grid-column: 1 / -1;">
+                    <div>
+                      <strong>Active Lecture: {{ lesson.get('lesson_title', 'Classroom Lecture') }}</strong>
+                      <div style="font-size: 0.84rem; margin-top: 2px;">{{ lesson.get('two_sentence_summary', 'Open Study Notes to listen or download the active lesson.') }}</div>
+                    </div>
+                    <button class="btn btn-primary btn-sm" type="button" data-page-nav="notes">Open Study Notes</button>
+                  </div>
+                {% endif %}
+              </div>
+
+              <!-- Active Lesson Quick Bar -->
+              <div class="card">
+                <div class="section-eyebrow">Active Study Lesson</div>
+                <div class="lesson-header" style="margin-bottom: 10px;">
+                  <div>
+                    <h3 id="dashActiveTitle" class="card-title" style="margin-bottom: 2px;">{{ lesson.get('lesson_title', 'Classroom Lecture') }}</h3>
+                    <span id="dashActiveSubject" class="subject-pill">{{ lesson.get('subject_area', 'General') }}</span>
+                  </div>
+                  <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                    <button class="btn btn-secondary btn-sm" type="button" data-page-nav="library">View Audio &amp; Photos</button>
+                    <button class="btn btn-primary btn-sm" type="button" data-page-nav="notes">Open Full Notes</button>
+                  </div>
+                </div>
+                <p id="dashActiveSummary" class="card-desc" style="margin-bottom: 0;">{{ lesson.get('two_sentence_summary', '') }}</p>
+              </div>
+            </div>
+
+            <!-- Right Statistics & Activity Rail (Studypad style) -->
+            <aside class="right-rail" aria-label="Study Statistics">
+              <div class="card">
+                <div class="section-heading-bar" style="margin-bottom: 6px;">
+                  <h2 class="section-heading-title">Statistic</h2>
+                  <span class="subject-pill">{{ current_user.role if current_user else 'Guest' }}</span>
+                </div>
+
+                <div class="stat-ring-wrap">
+                  <div class="stat-ring">
+                    <div class="stat-ring-inner" id="statTotalBadge">{{ saved_count }}</div>
+                  </div>
+                  <strong style="font-size: 0.95rem;">
+                    {% if current_user %}Welcome back, {{ current_user.full_name.split(' ')[0] }}!{% else %}Sight One Studio{% endif %}
+                  </strong>
+                  <span style="font-size: 0.78rem; color: var(--muted);">
+                    {% if current_user %}Your captured lectures stay synced to your profile{% else %}Sign in to keep a personal study history{% endif %}
+                  </span>
+                </div>
+
+                <div class="mini-stats-row">
+                  <div class="mini-stat-box">
+                    <div id="statLecturesNum" class="mini-stat-num">{{ saved_count }}</div>
+                    <div class="mini-stat-lbl">Saved Lectures</div>
+                  </div>
+                  <div class="mini-stat-box">
+                    <div id="statSnapsNum" class="mini-stat-num">{{ snaps_total }}</div>
+                    <div class="mini-stat-lbl">Board Photos</div>
+                  </div>
+                </div>
+
+                <div class="mini-bar-chart" aria-hidden="true">
+                  <div class="mini-bar-col"><div class="mini-bar-fill muted" style="height: 36%;"></div><span class="mini-bar-lbl">Mon</span></div>
+                  <div class="mini-bar-col"><div class="mini-bar-fill" style="height: 78%;"></div><span class="mini-bar-lbl">Tue</span></div>
+                  <div class="mini-bar-col"><div class="mini-bar-fill muted" style="height: 48%;"></div><span class="mini-bar-lbl">Wed</span></div>
+                  <div class="mini-bar-col"><div class="mini-bar-fill" style="height: 92%;"></div><span class="mini-bar-lbl">Thu</span></div>
+                  <div class="mini-bar-col"><div class="mini-bar-fill muted" style="height: 60%;"></div><span class="mini-bar-lbl">Fri</span></div>
+                </div>
+              </div>
+
+              <div class="card">
+                <div class="section-heading-bar">
+                  <h2 class="section-heading-title">Recent Lectures</h2>
+                  <button class="section-link-btn" type="button" data-page-nav="library">See all</button>
+                </div>
+                <div id="railRecentList" class="rail-list">
+                  {% if current_user and user_lectures %}
+                    {% for item in user_lectures[:4] %}
+                      <div class="rail-list-item">
+                        <div class="rail-item-avatar">{{ (item.subject_area or 'LE')[:2]|upper }}</div>
+                        <div class="rail-item-body">
+                          <div class="rail-item-title">{{ item.lesson_title }}</div>
+                          <div class="rail-item-sub">{{ item.subject_area }} · {{ item.created_display }}</div>
+                        </div>
+                        <button class="btn btn-secondary btn-xs open-saved-btn" type="button" data-lecture-id="{{ item.id }}">Open</button>
+                      </div>
+                    {% endfor %}
+                  {% else %}
+                    <p class="rail-empty-note">Record or upload your first class in Live Studio to see quick shortcuts here.</p>
+                  {% endif %}
+                </div>
+              </div>
+            </aside>
+          </div>
+        </section>
+
+        <!-- ============================================================ -->
+        <!-- PAGE 2: LIVE CAMERA & MIC STUDIO                             -->
+        <!-- ============================================================ -->
+        <section id="page-studio" class="app-page {% if active_page == 'studio' %}active{% endif %}" data-page="studio">
+          <div class="page-header-row">
+            <div>
+              <div class="section-eyebrow">Instructor Capture Desk</div>
+              <h1 class="page-title">Live Classroom Studio</h1>
+              <p class="page-subtitle">Point your camera toward the board and press <strong>Start Recording</strong> or say <em>"Start recording"</em>.</p>
+            </div>
+            <button class="btn btn-secondary btn-sm" type="button" data-page-nav="library">Open Saved Media →</button>
+          </div>
+
+          <section id="teacherSection" class="card" aria-labelledby="teacherHeading">
+            <h2 id="teacherHeading" class="hidden">Live Classroom Studio</h2>
+
+            <!-- Live Studio Status -->
+            <div id="studioRecBanner" class="rec-banner rec-standby" role="status" aria-live="polite">
+              <span id="studioRecStatusText">Standby — Ready to record</span>
+              <span id="studioRecMetrics" class="rec-metrics">00:00 • 0 Snaps</span>
+            </div>
+
+            <!-- Live Camera Preview -->
+            <div class="camera-stage">
+              <video id="liveCameraVideo" autoplay playsinline muted></video>
+              <div id="cameraPlaceholder" class="camera-placeholder">
+                Camera preview opens when you choose <strong>Preview Cam</strong> or <strong>Start Recording</strong>.
+              </div>
+              <canvas id="captureCanvas" width="800" height="600" class="hidden"></canvas>
+            </div>
+
+            <!-- Auto-Capture & Camera Options -->
+            <div class="studio-options">
+              <label class="inline-check">
+                <input id="autoCaptureToggle" type="checkbox" checked />
+                Auto-capture board
+              </label>
+              <select id="autoCaptureInterval" aria-label="Auto-capture interval" class="compact-select">
+                <option value="10">Every 10s</option>
+                <option value="15" selected>Every 15s</option>
+                <option value="30">Every 30s</option>
+              </select>
+              <button id="flipCameraBtn" class="btn btn-secondary btn-sm" type="button">Flip Camera</button>
+              <button id="previewCameraBtn" class="btn btn-secondary btn-sm" type="button">Preview Cam</button>
+            </div>
+
+            {% if current_user %}
+              <label class="inline-check" style="margin-bottom: 14px; color: var(--muted); font-size: 0.85rem;">
+                <input id="publishToIvrToggle" type="checkbox" />
+                Also publish to Public 2G IVR Phone Line (unchecked keeps capture private to @{{ current_user.username }})
+              </label>
+            {% endif %}
+
+            <!-- Primary Studio Controls -->
+            <div class="studio-btn-row">
+              <button id="startLiveBtn" class="btn btn-start" type="button">Start Recording</button>
+              <button id="snapBoardBtn" class="btn btn-snap" type="button" disabled>Snap Board</button>
+              <button id="stopLiveBtn" class="btn btn-stop" type="button" disabled>Stop &amp; Publish</button>
+            </div>
+
+            <!-- Captured Snapshots Strip -->
+            <div id="capturedGallerySection" class="captured-gallery hidden">
+              <div class="captured-header">
+                <strong id="capturedCountLabel">Captured Board Snapshots (0)</strong>
+                <button id="clearSnapsBtn" class="btn btn-secondary btn-xs" type="button">Clear</button>
+              </div>
+              <div id="capturedThumbs" class="thumbs-grid"></div>
+            </div>
+
+            <!-- Zero-Loss Retry Panel -->
+            <div id="liveRetryBox" class="alert alert-error hidden">
+              <div><strong>Upload paused — your audio recording and board photos are safely preserved in memory.</strong></div>
+              <button id="retryLiveUploadBtn" class="btn btn-primary" type="button" style="margin-top: 10px;">Retry Upload &amp; Process</button>
+            </div>
+
+            <div id="uploadStatusAlert" class="alert hidden" role="status" aria-live="polite"></div>
+
+            <!-- Collapsible Manual Upload Fallback -->
+            <details class="manual-fallback">
+              <summary>Manual Upload (Optional — Photo, Audio File, or Pasted Notes)</summary>
+              <form id="teacherUploadForm" enctype="multipart/form-data" style="margin-top: 14px;">
+                <div class="form-group">
+                  <label for="lessonTitleInput">Lecture topic or title (optional)</label>
+                  <input id="lessonTitleInput" name="lesson_title" type="text" placeholder="e.g., Newton's Laws of Motion or Wave Optics" />
+                </div>
+
+                <div class="form-group">
+                  <label for="boardImageInput">Board photos (optional — select multiple)</label>
+                  <input id="boardImageInput" name="images" type="file" accept="image/*" multiple />
+                  <img id="boardImagePreview" class="image-preview hidden" alt="Selected board snapshot preview" />
+                </div>
+
+                <div class="form-group">
+                  <label for="lectureAudioInput">Audio file (optional — MP3, WAV, M4A, OGG)</label>
+                  <input id="lectureAudioInput" name="audio" type="file" accept="audio/*" />
+                </div>
+
+                <div class="form-group">
+                  <label for="notesTextInput">Paste lecture notes or transcript (optional)</label>
+                  <textarea id="notesTextInput" name="notes_text" placeholder="Paste class notes, formulas, or spoken transcript here..."></textarea>
+                </div>
+
+                <div class="form-group">
+                  <label for="modelSelectInput">Processing model</label>
+                  <select id="modelSelectInput" name="model_name">
+                    <option value="gemini-3.5-flash-lite" selected>Gemini 3.5 Flash Lite (Auto-fallback on busy)</option>
+                    <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
+                    <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
+                  </select>
+                </div>
+
+                <button id="uploadSubmitBtn" class="btn btn-primary" type="submit">
+                  Process &amp; Publish Manual Files
+                </button>
+              </form>
+            </details>
+          </section>
+        </section>
+
+        <!-- ============================================================ -->
+        <!-- PAGE 3: MY LECTURES, ORIGINAL AUDIO, AI AUDIOS & IMAGES      -->
+        <!-- ============================================================ -->
+        <section id="page-library" class="app-page {% if active_page == 'library' %}active{% endif %}" data-page="library">
+          <div class="page-header-row">
+            <div>
+              <div class="section-eyebrow">
+                {% if current_user %}Personal Library · @{{ current_user.username }}{% else %}Captured Lecture Archive{% endif %}
+              </div>
+              <h1 class="page-title">My Lectures, Audio &amp; Board Images</h1>
+              <p class="page-subtitle">Listen to every AI-generated explanation, play back the original class audio, and view captured board images.</p>
+            </div>
+            <div class="library-controls">
+              {% if current_user %}
+                <input id="librarySearchInput" class="library-search" type="search" placeholder="Search saved lectures..." aria-label="Search saved lectures" />
+                <span id="libraryCountBadge" class="badge">{{ saved_count }} saved</span>
+              {% endif %}
+              <button class="btn btn-primary btn-sm" type="button" data-page-nav="studio">+ New Capture</button>
+            </div>
+          </div>
+
+          <!-- LECTURE MEDIA & AUDIOS INSPECTOR -->
+          <section id="lectureDetailPanel" class="lecture-detail-panel" aria-labelledby="detailLectureTitle">
+            <div class="detail-header">
+              <div>
+                <div id="detailLectureEyebrow" class="section-eyebrow">
+                  {% if active_lecture_id %}Selected Lecture #{{ active_lecture_id }}{% else %}Current Active Lecture Media{% endif %}
+                </div>
+                <h2 id="detailLectureTitle" class="card-title" style="margin-bottom: 4px;">{{ lesson.get('lesson_title', 'Classroom Lecture') }}</h2>
+                <span id="detailLectureSubject" class="subject-pill">{{ lesson.get('subject_area', 'General') }}</span>
+              </div>
+              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <button class="btn btn-secondary btn-sm" type="button" data-page-nav="notes">Read Full Text Notes</button>
+                <button class="btn btn-primary btn-sm" type="button" data-page-nav="practice">Practice Questions</button>
+              </div>
+            </div>
+
+            <!-- 1. Original Lecture Recording / Upload Playback -->
+            <div class="detail-section-block">
+              <h3 class="detail-subhead">1. Original Class Recording (Teacher Audio)</h3>
+              <div class="original-audio-card">
+                <div id="originalAudioWrap" class="{% if not media_obj.get('original_audio') %}hidden{% endif %}">
+                  <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; gap: 8px; flex-wrap: wrap;">
+                    <strong>Original Lecture Audio Playback</strong>
+                    <span class="badge">Recorded / Uploaded Source</span>
+                  </div>
+                  <audio id="originalAudioPlayer" controls preload="metadata" src="{% if media_obj.get('original_audio') %}{{ orig_audio_url }}?v={{ version }}{% endif %}"></audio>
+                </div>
+                <div id="originalAudioEmpty" class="{% if media_obj.get('original_audio') %}hidden{% endif %}" style="font-size: 0.87rem; color: var(--muted);">
+                  No original microphone or uploaded audio file is attached to this lecture yet (only text/images were uploaded). Record a live class or upload an audio file to play it back here.
+                </div>
+              </div>
+            </div>
+
+            <!-- 2. All 3 AI-Generated Audio Explanations -->
+            <div class="detail-section-block">
+              <h3 class="detail-subhead">2. AI-Generated Explanation Audios (All 3 Tracks)</h3>
+              <div class="media-audio-grid">
+                <div class="media-audio-card">
+                  <div>
+                    <div class="media-audio-title">Track 1 · Short Summary (Key 3)</div>
+                    <div class="media-audio-desc">3–5 minute structured overview</div>
+                  </div>
+                  <audio id="libAudioPlayer3" controls preload="none" src="{{ audio_prefix }}/3?v={{ version }}"></audio>
+                  <div class="media-audio-links">
+                    <a id="libDlAudio3" class="btn btn-download btn-xs" href="{{ audio_prefix }}/3?download=1&amp;v={{ version }}" download="SightOne_AI_Short_Summary.mp3">MP3</a>
+                    <a id="libDlPdf3" class="btn btn-secondary btn-xs" href="{{ pdf_prefix }}/3?v={{ version }}" download="SightOne_AI_Short_Summary.pdf">PDF</a>
+                  </div>
+                </div>
+
+                <div class="media-audio-card">
+                  <div>
+                    <div class="media-audio-title">Track 2 · Full Explanation (Key 1)</div>
+                    <div class="media-audio-desc">Complete classroom tutor explanation</div>
+                  </div>
+                  <audio id="libAudioPlayer1" controls preload="none" src="{{ audio_prefix }}/1?v={{ version }}"></audio>
+                  <div class="media-audio-links">
+                    <a id="libDlAudio1" class="btn btn-download btn-xs" href="{{ audio_prefix }}/1?download=1&amp;v={{ version }}" download="SightOne_AI_Full_Explanation.mp3">MP3</a>
+                    <a id="libDlPdf1" class="btn btn-secondary btn-xs" href="{{ pdf_prefix }}/1?v={{ version }}" download="SightOne_AI_Full_Explanation.pdf">PDF</a>
+                  </div>
+                </div>
+
+                <div class="media-audio-card">
+                  <div>
+                    <div class="media-audio-title">Track 3 · Diagrams &amp; Images (Key 2)</div>
+                    <div class="media-audio-desc">Spatial explanation of board visuals</div>
+                  </div>
+                  <audio id="libAudioPlayer2" controls preload="none" src="{{ audio_prefix }}/2?v={{ version }}"></audio>
+                  <div class="media-audio-links">
+                    <a id="libDlAudio2" class="btn btn-download btn-xs" href="{{ audio_prefix }}/2?download=1&amp;v={{ version }}" download="SightOne_AI_Image_Explanation.mp3">MP3</a>
+                    <a id="libDlPdf2" class="btn btn-secondary btn-xs" href="{{ pdf_prefix }}/2?v={{ version }}" download="SightOne_AI_Image_Explanation.pdf">PDF</a>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 3. Captured Board Images Gallery -->
+            <div class="detail-section-block">
+              <div class="section-heading-bar">
+                <h3 class="detail-subhead" style="margin-bottom: 0;">3. Captured Whiteboard &amp; Classroom Images</h3>
+                <span id="capturedImagesCountBadge" class="badge">{{ media_obj.get('images', [])|length }} photos</span>
+              </div>
+              <div id="lectureCapturedImagesGrid" class="captured-board-grid">
+                {% if media_obj.get('images') %}
+                  {% for fname in media_obj.get('images', []) %}
+                    <button class="captured-photo-card lightbox-trigger" type="button" data-img-src="{{ img_url_prefix }}{{ fname }}?v={{ version }}" data-img-title="Board Capture {{ loop.index }}">
+                      <img src="{{ img_url_prefix }}{{ fname }}?v={{ version }}" alt="Captured board image {{ loop.index }}" loading="lazy" />
+                      <div class="captured-photo-caption">
+                        <span>Board Photo {{ loop.index }}</span>
+                        <span>Zoom</span>
+                      </div>
+                    </button>
+                  {% endfor %}
+                {% else %}
+                  <div class="empty-library-box" style="grid-column: 1 / -1;">
+                    <span>No board snapshots or images were captured with this lecture yet. Snap a board photo in Live Studio or upload images to see them here.</span>
+                  </div>
+                {% endif %}
+              </div>
+            </div>
+          </section>
+
+          <!-- Saved Lectures List -->
+          <div style="margin-top: 22px;">
+            <div class="section-heading-bar">
+              <h2 class="section-heading-title">All Saved Lectures</h2>
+            </div>
+            {% if current_user %}
+              <div id="myLecturesGrid" class="library-grid">
+                {% if user_lectures %}
+                  {% for item in user_lectures %}
+                    <article class="lecture-card {% if active_lecture_id == item.id %}active-record{% endif %}" data-lecture-id="{{ item.id }}">
+                      <div class="lecture-card-top">
+                        <span class="subject-pill">{{ item.subject_area }}</span>
+                        <span class="lecture-date">{{ item.created_display }}</span>
+                      </div>
+                      <h3 class="lecture-card-title">{{ item.lesson_title }}</h3>
+                      <p class="lecture-card-summary">{{ item.two_sentence_summary or 'Open to inspect audio, images, or PDF.' }}</p>
+                      <div class="lecture-media-badges">
+                        {% if item.has_original_audio %}<span class="media-tag">🎙️ Original Audio</span>{% endif %}
+                        {% if item.captured_images %}<span class="media-tag">📷 {{ item.captured_images|length }} Photos</span>{% endif %}
+                        <span class="media-tag">🎧 3 AI Audios</span>
+                      </div>
+                      <div class="lecture-card-actions">
+                        <button class="btn btn-accent btn-xs open-saved-btn" type="button" data-lecture-id="{{ item.id }}">Open</button>
+                        <a class="btn btn-secondary btn-xs" href="/api/my-lectures/{{ item.id }}/audio/3?download=1" style="text-decoration: none;">MP3</a>
+                        <a class="btn btn-secondary btn-xs" href="/api/my-lectures/{{ item.id }}/pdf/all" style="text-decoration: none;">PDF</a>
+                        <button class="btn btn-secondary btn-xs delete-saved-btn" type="button" data-lecture-id="{{ item.id }}">Delete</button>
+                      </div>
+                    </article>
+                  {% endfor %}
+                {% else %}
+                  <div class="empty-library-box" style="grid-column: 1 / -1;">
+                    <span>No captures saved under <strong>@{{ current_user.username }}</strong> yet. Record or upload a lecture in Live Studio to keep your personal copy here.</span>
+                    <button class="btn btn-primary btn-sm" type="button" data-page-nav="studio">Go to Live Studio</button>
+                  </div>
+                {% endif %}
+              </div>
             {% else %}
-              <div class="content-box">No whiteboard shapes, diagrams, graphs, or images were extracted for this lecture.</div>
+              <div class="empty-library-box">
+                <span>Sign in so everything you record and upload stays saved privately in your own account (separate from the public IVR phone line).</span>
+                <div style="display: flex; gap: 8px;">
+                  <a href="/login" class="btn btn-accent btn-sm" style="text-decoration: none;">Sign In</a>
+                  <a href="/login?mode=register" class="btn btn-secondary btn-sm" style="text-decoration: none;">Create Account</a>
+                </div>
+              </div>
             {% endif %}
           </div>
-        </div>
+        </section>
 
-        <div class="complete-pack-bar">
-          <a id="dlPdfAll" class="btn btn-primary" href="{{ pdf_prefix }}/all?v={{ version }}" download="SightOne_Complete_Lecture_Pack.pdf" style="text-decoration: none;">
-            Download Complete Lecture PDF
-          </a>
-        </div>
-
-        <!-- ============================================================== -->
-        <!-- PRACTICE QUESTIONS SECTION                                     -->
-        <!-- ============================================================== -->
-        <div class="practice-section" aria-labelledby="practiceHeading">
-          <h3 id="practiceHeading" class="card-title" style="font-size: 1.15rem;">Practice Similar Questions</h3>
-          <p class="card-desc" style="margin-bottom: 14px;">
-            Create 5 practice questions based on the current lecture, complete with hints, step-by-step solutions, read-aloud narration, and MP3/PDF downloads.
-          </p>
-
-          <div class="practice-controls">
-            <div class="form-group" style="margin-bottom: 0;">
-              <label for="practiceDifficulty">Difficulty</label>
-              <select id="practiceDifficulty">
-                <option value="Easy">Easy</option>
-                <option value="Medium" selected>Medium</option>
-                <option value="Hard">Hard</option>
-              </select>
+        <!-- ============================================================ -->
+        <!-- PAGE 4: STUDENT STUDY NOTES & AUDIO                          -->
+        <!-- ============================================================ -->
+        <section id="page-notes" class="app-page {% if active_page == 'notes' %}active{% endif %}" data-page="notes">
+          <section id="studentSection" class="card" aria-labelledby="studentHeading" data-version="{{ version }}">
+            <div class="lesson-header">
+              <div>
+                <div class="section-eyebrow" id="studentHeading">
+                  {% if active_lecture_id %}Personal Lecture #{{ active_lecture_id }}{% else %}Student Study View{% endif %}
+                </div>
+                <h1 id="studentLessonTitle" class="lesson-title">{{ lesson.get('lesson_title', 'Classroom Lecture') }}</h1>
+              </div>
+              <div class="lesson-meta-actions">
+                <span id="studentSubjectBadge" class="badge">{{ lesson.get('subject_area', 'General') }}</span>
+                <button class="btn btn-secondary btn-sm" type="button" data-page-nav="library">Original Audio &amp; Photos</button>
+                <button id="syncLatestBtn" class="btn btn-secondary btn-sm" type="button">Sync Latest</button>
+              </div>
             </div>
-            <div class="form-group" style="margin-bottom: 0;">
-              <label for="practiceType">Question Format</label>
-              <select id="practiceType">
-                <option value="Mixed" selected>Mixed</option>
-                <option value="MCQ">MCQ</option>
-                <option value="Short Answer">Short Answer</option>
-              </select>
+            <div id="studentSyncStatus" class="sync-status-line"></div>
+
+            <div class="speed-row" role="group" aria-label="Audio playback speed">
+              <span class="speed-label">Playback speed</span>
+              <button class="speed-chip active" type="button" data-rate="1.0">1.0x</button>
+              <button class="speed-chip" type="button" data-rate="1.25">1.25x</button>
+              <button class="speed-chip" type="button" data-rate="1.5">1.5x</button>
+              <button class="speed-chip" type="button" data-rate="1.75">1.75x</button>
+              <button class="speed-chip" type="button" data-rate="2.0">2.0x</button>
+              <button id="stopSpeechBtn" class="btn btn-secondary btn-sm" type="button">Stop Audio</button>
+            </div>
+
+            <!-- Tabs matching Dialpad Keys 1, 2, 3 -->
+            <div class="tabs" role="tablist">
+              <button class="tab-btn active" type="button" role="tab" aria-selected="true" data-tab="3">Key 3 · Short Summary</button>
+              <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="1">Key 1 · Full Explanation</button>
+              <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="2">Key 2 · Diagrams &amp; Images</button>
+            </div>
+
+            <!-- Panel 3: Summary -->
+            <div id="panel-3" class="tab-panel active" role="tabpanel">
+              <div class="audio-box">
+                <div class="audio-box-header">
+                  <strong>Short Lecture Summary Audio (Key 3)</strong>
+                  <button class="btn btn-secondary btn-sm" type="button" data-speak-target="key3Content">Read Aloud</button>
+                </div>
+                <audio id="audioPlayer3" controls preload="none" src="{{ audio_prefix }}/3?v={{ version }}"></audio>
+              </div>
+              <div class="download-row">
+                <a id="dlAudio3" class="btn btn-download" href="{{ audio_prefix }}/3?download=1&amp;v={{ version }}" download="SightOne_AI_Short_Summary.mp3">Download AI Audio Explanation (MP3)</a>
+                <a id="dlPdf3" class="btn btn-secondary" href="{{ pdf_prefix }}/3?v={{ version }}" download="SightOne_AI_Short_Summary.pdf">Download AI Notes (PDF)</a>
+              </div>
+              <div id="key3Content" class="content-box">{{ summary_display }}</div>
+            </div>
+
+            <!-- Panel 1: Full Explanation -->
+            <div id="panel-1" class="tab-panel" role="tabpanel">
+              <div class="audio-box">
+                <div class="audio-box-header">
+                  <strong>Complete Class Explanation Audio (Key 1 — Uncapped)</strong>
+                  <button class="btn btn-secondary btn-sm" type="button" data-speak-target="key1Content">Read Aloud</button>
+                </div>
+                <audio id="audioPlayer1" controls preload="none" src="{{ audio_prefix }}/1?v={{ version }}"></audio>
+              </div>
+              <div class="download-row">
+                <a id="dlAudio1" class="btn btn-download" href="{{ audio_prefix }}/1?download=1&amp;v={{ version }}" download="SightOne_AI_Full_Explanation.mp3">Download AI Audio Explanation (MP3)</a>
+                <a id="dlPdf1" class="btn btn-secondary" href="{{ pdf_prefix }}/1?v={{ version }}" download="SightOne_AI_Full_Explanation.pdf">Download AI Notes (PDF)</a>
+              </div>
+              <div id="key1Content" class="content-box">{{ full_display }}</div>
+            </div>
+
+            <!-- Panel 2: Important Image & Diagram Explanations -->
+            <div id="panel-2" class="tab-panel" role="tabpanel">
+              <div class="audio-box">
+                <div class="audio-box-header">
+                  <strong>Shapes, Diagrams, Graphs &amp; Images Audio (Key 2)</strong>
+                  <button class="btn btn-secondary btn-sm" type="button" data-speak-target="key2Content">Read Aloud</button>
+                </div>
+                <audio id="audioPlayer2" controls preload="none" src="{{ audio_prefix }}/2?v={{ version }}"></audio>
+              </div>
+              <div class="download-row">
+                <a id="dlAudio2" class="btn btn-download" href="{{ audio_prefix }}/2?download=1&amp;v={{ version }}" download="SightOne_AI_Image_Explanation.mp3">Download AI Audio Explanation (MP3)</a>
+                <a id="dlPdf2" class="btn btn-secondary" href="{{ pdf_prefix }}/2?v={{ version }}" download="SightOne_AI_Image_Explanation.pdf">Download AI Notes (PDF)</a>
+              </div>
+              <div id="key2Content">
+                {% set diagrams = lesson.get('spatial_diagrams', []) %}
+                {% if diagrams %}
+                  {% for d in diagrams %}
+                    <div class="diagram-item">
+                      <h4>{{ d.get('figure_type', 'Figure') }} {{ loop.index }}: {{ d.get('diagram_name', 'Visual Item') }}</h4>
+                      <p><strong>Overall Layout:</strong> {{ d.get('spatial_overview', '') }}</p>
+                      {% if d.get('clock_step_by_step') %}
+                        <ul>
+                          {% for step in d.get('clock_step_by_step', []) %}
+                            <li>{{ step }}</li>
+                          {% endfor %}
+                        </ul>
+                      {% endif %}
+                      <p><strong>Tactile Tracing Guide:</strong> {{ d.get('tactile_mental_walkthrough', '') }}</p>
+                    </div>
+                  {% endfor %}
+                {% else %}
+                  <div class="content-box">No whiteboard shapes, diagrams, graphs, or images were extracted for this lecture.</div>
+                {% endif %}
+              </div>
+            </div>
+
+            <div class="complete-pack-bar">
+              <a id="dlPdfAll" class="btn btn-primary" href="{{ pdf_prefix }}/all?v={{ version }}" download="SightOne_Complete_Lecture_Pack.pdf">
+                Download Complete Lecture PDF
+              </a>
+              <button class="btn btn-secondary" type="button" data-page-nav="practice">Practice Questions on This Topic →</button>
+            </div>
+          </section>
+        </section>
+
+        <!-- ============================================================ -->
+        <!-- PAGE 5: PRACTICE WORKSHEET                                   -->
+        <!-- ============================================================ -->
+        <section id="page-practice" class="app-page {% if active_page == 'practice' %}active{% endif %}" data-page="practice">
+          <div class="page-header-row">
+            <div>
+              <div class="section-eyebrow">Active Revision</div>
+              <h1 id="practiceHeading" class="page-title">Practice Similar Questions</h1>
+              <p class="page-subtitle">Generate 5 tailored practice questions from the current lecture with hints, step-by-step solutions, MP3 audio, and printable PDF worksheets.</p>
+            </div>
+            <button class="btn btn-secondary btn-sm" type="button" data-page-nav="notes">Back to Study Notes</button>
+          </div>
+
+          <section class="card practice-section" aria-labelledby="practiceHeading">
+            <div class="practice-controls">
+              <div class="form-group" style="margin-bottom: 0;">
+                <label for="practiceDifficulty">Difficulty</label>
+                <select id="practiceDifficulty">
+                  <option value="Easy">Easy</option>
+                  <option value="Medium" selected>Medium</option>
+                  <option value="Exam-Level">Exam-Level</option>
+                </select>
+              </div>
+              <div class="form-group" style="margin-bottom: 0;">
+                <label for="practiceType">Question Format</label>
+                <select id="practiceType">
+                  <option value="Mixed" selected>Mixed</option>
+                  <option value="Multiple Choice (MCQ)">Multiple Choice (MCQ)</option>
+                  <option value="Short Answer">Short Answer</option>
+                  <option value="Numerical / Problem Solving">Numerical / Problem Solving</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label for="practiceCustomInput">Custom prompt or focus (optional — type or dictate by voice)</label>
+              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <input id="practiceCustomInput" type="text" placeholder="e.g., Focus on word problems or ask MCQs on board diagrams" style="flex: 1; min-width: 220px;" />
+                <button id="dictatePracticeBtn" class="btn btn-secondary btn-sm" type="button">Speak Request</button>
+              </div>
+            </div>
+
+            <div class="practice-action-bar">
+              <button id="generatePracticeBtn" class="btn btn-accent" type="button">Generate 5 Practice Questions</button>
+              <button id="readAllPracticeBtn" class="btn btn-secondary hidden" type="button">Say the generated question</button>
+              <button id="downloadPracticeMp3Btn" class="btn btn-download hidden" type="button">Download question MP3</button>
+              <button id="downloadPracticePdfBtn" class="btn btn-primary hidden" type="button">Download Practice Worksheet (PDF)</button>
+            </div>
+
+            <div id="practiceStatusAlert" class="alert hidden" role="status" aria-live="polite"></div>
+            <div id="practiceQuestionsList" class="practice-list"></div>
+          </section>
+        </section>
+
+        <!-- ============================================================ -->
+        <!-- PAGE 6: VOICE CONTROLS & 2G IVR STUDY LINE                   -->
+        <!-- ============================================================ -->
+        <section id="page-voice" class="app-page {% if active_page == 'voice' %}active{% endif %}" data-page="voice">
+          <div class="page-header-row">
+            <div>
+              <div class="section-eyebrow">Accessibility &amp; Offline Phone Access</div>
+              <h1 class="page-title">Hands-Free Voice &amp; 2G IVR Study Line</h1>
+              <p class="page-subtitle">Control Sight One completely by voice across all pages, or dial in using keypad phones via Twilio/Exotel.</p>
             </div>
           </div>
 
-          <div class="form-group" style="margin-top: 12px;">
-            <label for="practiceCustomInput">Custom focus or topic request (optional)</label>
-            <div class="practice-input-row">
-              <input id="practiceCustomInput" type="text" placeholder="e.g., Focus on numerical problems or real-world examples..." />
-              <button id="dictatePracticeBtn" class="btn btn-secondary" type="button" title="Dictate custom practice request by voice">Speak</button>
+          <section id="voiceHudSection" class="voice-hud" aria-label="Sight One Hands-Free Voice Controls">
+            <div class="voice-hud-top">
+              <div class="voice-hud-title">
+                <span class="mic-indicator" aria-hidden="true"></span>
+                <span>Voice Controls</span>
+              </div>
+              <div id="voiceStatusBadge" class="voice-badge voice-standby">
+                Starting voice listener...
+              </div>
             </div>
-          </div>
 
-          <div class="practice-actions-row">
-            <button id="generatePracticeBtn" class="btn btn-primary" type="button">Generate 5 Practice Questions</button>
-            <button id="readAllPracticeBtn" class="btn btn-secondary hidden" type="button">Read Questions Aloud</button>
-            <button id="downloadPracticeMp3Btn" class="btn btn-download hidden" type="button">Download Questions (MP3)</button>
-            <button id="downloadPracticePdfBtn" class="btn btn-secondary hidden" type="button">Download Practice Sheet (PDF)</button>
-          </div>
+            <div id="voiceTranscriptBox" class="voice-transcript" aria-live="polite">
+              Say "Start recording", "Capture board", "Stop recording", "Read summary", or "Open my lectures"...
+            </div>
 
-          <div id="practiceStatusAlert" class="alert hidden" role="status" aria-live="polite"></div>
-          <div id="practiceQuestionsList" class="practice-list"></div>
-        </div>
+            <div class="voice-controls">
+              <button id="toggleVoiceBtn" class="btn btn-voice" type="button">Voice Active</button>
+              <button id="readCommandsBtn" class="btn btn-secondary" type="button">Read Commands Aloud</button>
+              <label class="voice-checkbox">
+                <input id="wakeWordOnlyCheckbox" type="checkbox" />
+                Require "Sight One" wake word
+              </label>
+            </div>
 
-        <div class="ivr-footer">
-          <strong>Phone IVR Endpoints</strong><br/>
-          Exotel: <code>/exotel?digits=1</code> (Full), <code>/exotel?digits=2</code> (Diagrams), <code>/exotel?digits=3</code> (Summary)<br/>
-          Twilio Webhook: <code>/voice</code> (POST)
-        </div>
-      </section>
+            <div class="voice-hints">
+              <span><strong>Pages:</strong> <code>"Open dashboard"</code> / <code>"Go to studio"</code> / <code>"Open my lectures"</code></span>
+              <span><strong>Record:</strong> <code>"Start recording"</code> / <code>"Capture board"</code> / <code>"Stop recording"</code></span>
+              <span><strong>Study:</strong> <code>"Listen file"</code> / <code>"Read summary"</code> / <code>"Explain diagram"</code></span>
+              <span><strong>Practice:</strong> <code>"Practice questions"</code> / <code>"Say the generated question"</code></span>
+              <span><strong>Download:</strong> <code>"Download audio"</code> / <code>"Download PDF"</code> / <code>"Download complete PDF"</code> / <code>"Download question MP3"</code></span>
+            </div>
+          </section>
+
+          <footer class="ivr-footer-card">
+            <strong style="color: var(--text);">2G Phone IVR Endpoints (Twilio &amp; Exotel)</strong>
+            <div style="margin-top: 6px;">
+              Twilio <code>POST /voice</code> · Exotel <code>GET/POST /exotel</code> · Key 1 = Full Explanation, Key 2 = Diagrams, Key 3 = Summary, Key 9 = SMS Notes
+            </div>
+          </footer>
+        </section>
+      </main>
     </div>
-  </main>
+  </div>
 
-  {% if active_practice %}
-    <script id="initialPracticeJson" type="application/json">{{ active_practice|tojson }}</script>
-  {% endif %}
-  <script src="/static/app.js?v={{ asset_version or '20261208c' }}"></script>
+  <!-- Mobile Bottom Navigation -->
+  <nav class="mobile-bottom-nav" aria-label="Quick navigation">
+    <button class="mobile-tab-btn {% if active_page == 'dashboard' %}active{% endif %}" type="button" data-page-nav="dashboard">🏠<span>Home</span></button>
+    <button class="mobile-tab-btn {% if active_page == 'studio' %}active{% endif %}" type="button" data-page-nav="studio">🎥<span>Studio</span></button>
+    <button class="mobile-tab-btn {% if active_page == 'library' %}active{% endif %}" type="button" data-page-nav="library">📚<span>Lectures</span></button>
+    <button class="mobile-tab-btn {% if active_page == 'notes' %}active{% endif %}" type="button" data-page-nav="notes">🎧<span>Notes</span></button>
+    <button class="mobile-tab-btn {% if active_page == 'practice' %}active{% endif %}" type="button" data-page-nav="practice">📝<span>Practice</span></button>
+  </nav>
+
+  <!-- Captured Board Image Zoom Lightbox Modal -->
+  <div id="imageLightboxModal" class="lightbox-modal hidden" role="dialog" aria-modal="true" aria-labelledby="lightboxCaption">
+    <div class="lightbox-inner">
+      <div class="lightbox-head">
+        <strong id="lightboxCaption">Board Snapshot</strong>
+        <button id="closeLightboxBtn" class="btn btn-secondary btn-sm" type="button">Close</button>
+      </div>
+      <img id="lightboxImg" src="" alt="Full size board capture" />
+    </div>
+  </div>
+
+  <script id="initialPracticeJson" type="application/json">{{ active_practice | tojson if active_practice else 'null' }}</script>
+  <script id="initialMediaJson" type="application/json">{{ active_media | tojson if active_media else 'null' }}</script>
+  <script src="/static/app.js?v={{ asset_version or '20261208d' }}"></script>
 </body>
 </html>

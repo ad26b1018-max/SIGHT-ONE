@@ -18,13 +18,15 @@ import json
 import re
 import io
 import time
+import shutil
 import hashlib
+import mimetypes
 import tempfile
 import threading
 import urllib.request
 from datetime import timedelta
 from concurrent.futures import ThreadPoolExecutor
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from xml.sax.saxutils import escape
 from flask import (
     Flask,
@@ -69,7 +71,7 @@ app = Flask(
 )
 app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
 app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024  # 100 MB max upload
-ASSET_VERSION = "20261208c"
+ASSET_VERSION = "20261208d"
 
 # Default lesson data paths (supports optional persistent disk SIGHT_ONE_DATA_DIR / DATA_DIR)
 _CUSTOM_DATA_DIR = (os.environ.get("SIGHT_ONE_DATA_DIR") or os.environ.get("DATA_DIR") or "").strip()
@@ -84,6 +86,8 @@ app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=30)
 
 USER_DB_PATH = os.path.join(_DATA_ROOT, "sight_one_users.db")
 USER_AUDIO_DIR = os.path.join(_DATA_ROOT, "user_audio")
+USER_MEDIA_DIR = os.path.join(_DATA_ROOT, "user_media")
+LATEST_MEDIA_DIR = os.path.join(_DATA_ROOT, "latest_media")
 user_store = UserStore(USER_DB_PATH)
 
 LESSON_DATA_PATH = os.path.join(_DATA_ROOT, "lesson_data.json")
@@ -629,6 +633,8 @@ def api_manage_my_lecture(lecture_id: int):
         ok = user_store.delete_lecture(user["id"], lecture_id)
         if not ok:
             return jsonify({"success": False, "error": "Lecture not found."}), 404
+        media_dir = os.path.join(USER_MEDIA_DIR, str(user["id"]), f"lecture_{lecture_id}")
+        shutil.rmtree(media_dir, ignore_errors=True)
         return _no_cache(jsonify({"success": True, "stats": user_store.get_user_stats(user["id"])})), 200
 
     record = user_store.get_lecture(user["id"], lecture_id)
@@ -637,14 +643,135 @@ def api_manage_my_lecture(lecture_id: int):
     _prewarm_personal_lecture_audio(user["id"], lecture_id, record["lesson_data"])
     return _no_cache(jsonify({"success": True, "lecture": record})), 200
 
-@app.route("/", methods=["GET"])
-def index():
-    """Mobile-friendly PWA Dashboard with Personal Library, Live Studio & Study View."""
+def _latest_media_meta_path() -> str:
+    return os.path.join(LATEST_MEDIA_DIR, "media.json")
+
+
+def _load_latest_media_meta() -> Dict[str, Any]:
+    path = _latest_media_meta_path()
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return {
+                    "original_audio": data.get("original_audio"),
+                    "original_audio_mime": data.get("original_audio_mime") or "",
+                    "images": data.get("images") if isinstance(data.get("images"), list) else [],
+                }
+        except Exception:
+            pass
+    return {"original_audio": None, "original_audio_mime": "", "images": []}
+
+
+def _save_latest_media_meta(meta: Dict[str, Any]) -> None:
+    os.makedirs(LATEST_MEDIA_DIR, exist_ok=True)
+    tmp_path = _latest_media_meta_path() + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, _latest_media_meta_path())
+
+
+def _persist_lecture_media(
+    dest_dir: str,
+    image_paths: List[str],
+    audio_path: Optional[str],
+    audio_mime: Optional[str],
+    reset_dir: bool = False,
+) -> Dict[str, Any]:
+    """Persist captured board images and original audio file into dest_dir."""
+    if reset_dir and os.path.isdir(dest_dir):
+        for entry in os.listdir(dest_dir):
+            if entry == "media.json":
+                continue
+            full_entry = os.path.join(dest_dir, entry)
+            try:
+                if os.path.isdir(full_entry):
+                    shutil.rmtree(full_entry, ignore_errors=True)
+                else:
+                    os.remove(full_entry)
+            except Exception:
+                pass
+    os.makedirs(dest_dir, exist_ok=True)
+
+    saved_images: List[str] = []
+    try:
+        from PIL import Image as PILImage
+    except Exception:
+        PILImage = None
+
+    for idx, src_img in enumerate(image_paths[:16], 1):
+        if not src_img or not os.path.exists(src_img):
+            continue
+        ext = os.path.splitext(src_img)[1].lower() or ".jpg"
+        if ext not in (".jpg", ".jpeg", ".png", ".webp"):
+            ext = ".jpg"
+        out_name = f"board_{idx:03d}.jpg" if PILImage else f"board_{idx:03d}{ext}"
+        out_path = os.path.join(dest_dir, out_name)
+        wrote_pil = False
+        if PILImage is not None:
+            try:
+                with PILImage.open(src_img) as im:
+                    rgb = im.convert("RGB")
+                    rgb.thumbnail((1400, 1400))
+                    rgb.save(out_path, format="JPEG", quality=84, optimize=True)
+                wrote_pil = True
+            except Exception:
+                wrote_pil = False
+        if not wrote_pil:
+            out_name = f"board_{idx:03d}{ext}"
+            out_path = os.path.join(dest_dir, out_name)
+            shutil.copy2(src_img, out_path)
+        saved_images.append(out_name)
+
+    saved_audio_name = None
+    saved_audio_mime = audio_mime or ""
+    if audio_path and os.path.exists(audio_path) and os.path.getsize(audio_path) > 0:
+        aud_ext = os.path.splitext(audio_path)[1].lower() or ".webm"
+        if len(aud_ext) > 8 or not aud_ext.startswith("."):
+            aud_ext = ".webm"
+        saved_audio_name = f"original_audio{aud_ext}"
+        shutil.copy2(audio_path, os.path.join(dest_dir, saved_audio_name))
+        if not saved_audio_mime:
+            saved_audio_mime = mimetypes.guess_type(saved_audio_name)[0] or "audio/webm"
+
+    return {
+        "original_audio": saved_audio_name,
+        "original_audio_mime": saved_audio_mime,
+        "images": saved_images,
+    }
+
+
+def _serve_raw_file_with_range(file_path: str, mimetype: Optional[str] = None):
+    """Serve stored media (original audio or board image) cleanly with Range support and no-store."""
+    if not file_path or not os.path.isfile(file_path):
+        return jsonify({"error": "Media file not found."}), 404
+    request.environ.pop("HTTP_IF_MODIFIED_SINCE", None)
+    request.environ.pop("HTTP_IF_NONE_MATCH", None)
+    resolved_mime = mimetype or mimetypes.guess_type(file_path)[0] or "application/octet-stream"
+    resp = send_file(
+        file_path,
+        mimetype=resolved_mime,
+        as_attachment=False,
+        conditional=True,
+        max_age=0,
+    )
+    return _no_cache(resp)
+
+
+VALID_PAGES = {"dashboard", "studio", "library", "notes", "practice", "voice"}
+
+def _render_dashboard_page(initial_page: str = "dashboard"):
+    """Render the multi-page sidebar dashboard shell at any supported route."""
+    if initial_page not in VALID_PAGES:
+        initial_page = "dashboard"
+
     user = _current_user()
     user_lectures = user_store.list_lectures(user["id"]) if user else []
     user_stats = user_store.get_user_stats(user["id"]) if user else None
     active_lecture_id = None
     active_practice = None
+    active_media = _load_latest_media_meta()
 
     requested_id = request.args.get("lecture")
     if user and requested_id and requested_id.isdigit():
@@ -653,6 +780,7 @@ def index():
             lesson = rec["lesson_data"]
             active_lecture_id = rec["id"]
             active_practice = rec.get("practice_data")
+            active_media = rec.get("media") or active_media
         else:
             lesson = load_current_lesson()
     elif user and user_lectures:
@@ -660,6 +788,8 @@ def index():
         lesson = latest_rec["lesson_data"] if latest_rec else load_current_lesson()
         active_lecture_id = latest_rec["id"] if latest_rec else None
         active_practice = latest_rec.get("practice_data") if latest_rec else None
+        if latest_rec and latest_rec.get("media"):
+            active_media = latest_rec["media"]
     else:
         lesson = load_current_lesson()
 
@@ -680,8 +810,36 @@ def index():
         user_stats=user_stats,
         active_lecture_id=active_lecture_id,
         active_practice=active_practice,
+        active_media=active_media,
+        initial_page=initial_page,
     ))
     return _no_cache(resp)
+
+@app.route("/", methods=["GET"])
+def index():
+    """Root PWA Dashboard."""
+    page_arg = (request.args.get("page") or "dashboard").strip().lower()
+    return _render_dashboard_page(page_arg)
+
+@app.route("/studio", methods=["GET"])
+def page_studio():
+    return _render_dashboard_page("studio")
+
+@app.route("/library", methods=["GET"])
+def page_library():
+    return _render_dashboard_page("library")
+
+@app.route("/notes", methods=["GET"])
+def page_notes():
+    return _render_dashboard_page("notes")
+
+@app.route("/practice", methods=["GET"])
+def page_practice():
+    return _render_dashboard_page("practice")
+
+@app.route("/voice-controls", methods=["GET"])
+def page_voice():
+    return _render_dashboard_page("voice")
 
 @app.route("/manifest.json", methods=["GET"])
 def pwa_manifest():
@@ -756,6 +914,19 @@ def upload_lecture():
         prompt = f"{prompt}\n\n### ADDITIONAL TEACHER INPUT:\n" + "\n\n".join(extra_sections)
 
     try:
+        current_user = _current_user()
+        publish_flag = (request.form.get("publish_to_ivr") or "true").strip().lower()
+        should_publish_ivr = (current_user is None) or (publish_flag not in ("false", "0", "no"))
+        source_type = (request.form.get("source_type") or ("live" if has_audio or len(image_files) > 1 else "manual")).strip()
+        try:
+            duration_sec = int(float(request.form.get("duration_sec") or 0))
+        except Exception:
+            duration_sec = 0
+        snap_count = len(image_files)
+
+        saved_lecture = None
+        media_meta = {"original_audio": None, "original_audio_mime": "", "images": []}
+
         with tempfile.TemporaryDirectory() as tmpdir:
             image_paths: List[str] = []
             audio_path = None
@@ -782,26 +953,37 @@ def upload_lecture():
                 audio_mime=resolved_audio_mime,
             )
 
-        current_user = _current_user()
-        publish_flag = (request.form.get("publish_to_ivr") or "true").strip().lower()
-        should_publish_ivr = (current_user is None) or (publish_flag not in ("false", "0", "no"))
-        source_type = (request.form.get("source_type") or ("live" if has_audio or len(image_files) > 1 else "manual")).strip()
-        try:
-            duration_sec = int(float(request.form.get("duration_sec") or 0))
-        except Exception:
-            duration_sec = 0
-        snap_count = len(image_files)
+            if current_user is not None:
+                saved_lecture = user_store.save_lecture(
+                    user_id=current_user["id"],
+                    lesson_data=lesson_data,
+                    source_type=source_type,
+                    duration_sec=duration_sec,
+                    snap_count=snap_count,
+                )
+                user_media_dir = os.path.join(USER_MEDIA_DIR, str(current_user["id"]), f"lecture_{saved_lecture['id']}")
+                media_meta = _persist_lecture_media(
+                    user_media_dir,
+                    image_paths=image_paths,
+                    audio_path=audio_path,
+                    audio_mime=resolved_audio_mime,
+                    reset_dir=True,
+                )
+                user_store.update_lecture_media(current_user["id"], saved_lecture["id"], media_meta)
+                saved_lecture = user_store.get_lecture(current_user["id"], saved_lecture["id"]) or saved_lecture
+                _prewarm_personal_lecture_audio(current_user["id"], saved_lecture["id"], lesson_data)
 
-        saved_lecture = None
-        if current_user is not None:
-            saved_lecture = user_store.save_lecture(
-                user_id=current_user["id"],
-                lesson_data=lesson_data,
-                source_type=source_type,
-                duration_sec=duration_sec,
-                snap_count=snap_count,
-            )
-            _prewarm_personal_lecture_audio(current_user["id"], saved_lecture["id"], lesson_data)
+            if should_publish_ivr:
+                latest_meta = _persist_lecture_media(
+                    LATEST_MEDIA_DIR,
+                    image_paths=image_paths,
+                    audio_path=audio_path,
+                    audio_mime=resolved_audio_mime,
+                    reset_dir=True,
+                )
+                _save_latest_media_meta(latest_meta)
+                if current_user is None:
+                    media_meta = latest_meta
 
         if should_publish_ivr:
             _save_lesson_atomically(lesson_data)
@@ -814,6 +996,7 @@ def upload_lecture():
             "lesson_data": lesson_data,
             "version": _get_lesson_version(),
             "saved_lecture": saved_lecture,
+            "media": media_meta,
             "published_to_ivr": should_publish_ivr,
         })), 200
     except Exception as e:
@@ -1152,6 +1335,82 @@ def download_personal_lecture_pdf(lecture_id: int, key_id: str):
     if not record:
         return jsonify({"error": "Lecture not found."}), 404
     return _serve_lesson_pdf_file(record["lesson_data"], key_str)
+
+
+@app.route("/api/my-lectures/<int:lecture_id>/original-audio", methods=["GET"])
+def serve_personal_lecture_original_audio(lecture_id: int):
+    """Stream the teacher/student's original recorded or uploaded lecture audio (playback only)."""
+    user = _current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+    record = user_store.get_lecture(user["id"], lecture_id)
+    if not record:
+        return jsonify({"error": "Lecture not found."}), 404
+    media = record.get("media") or {}
+    audio_name = media.get("original_audio")
+    if not audio_name:
+        return jsonify({"error": "Original lecture audio is not available for this entry."}), 404
+    safe_name = os.path.basename(audio_name)
+    base_dir = os.path.abspath(os.path.join(USER_MEDIA_DIR, str(user["id"]), f"lecture_{lecture_id}"))
+    target = os.path.abspath(os.path.join(base_dir, safe_name))
+    if not target.startswith(base_dir + os.sep):
+        return jsonify({"error": "Invalid audio path."}), 400
+    return _serve_raw_file_with_range(target, media.get("original_audio_mime") or None)
+
+
+@app.route("/api/my-lectures/<int:lecture_id>/images/<path:filename>", methods=["GET"])
+def serve_personal_lecture_image(lecture_id: int, filename: str):
+    """Serve a captured board image belonging strictly to the signed-in user's lecture."""
+    user = _current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+    record = user_store.get_lecture(user["id"], lecture_id)
+    if not record:
+        return jsonify({"error": "Lecture not found."}), 404
+    safe_name = secure_filename(os.path.basename(filename))
+    media = record.get("media") or {}
+    if not safe_name or safe_name not in (media.get("images") or []):
+        return jsonify({"error": "Captured image not found."}), 404
+    base_dir = os.path.abspath(os.path.join(USER_MEDIA_DIR, str(user["id"]), f"lecture_{lecture_id}"))
+    target = os.path.abspath(os.path.join(base_dir, safe_name))
+    if not target.startswith(base_dir + os.sep):
+        return jsonify({"error": "Invalid image path."}), 400
+    return _serve_raw_file_with_range(target)
+
+
+@app.route("/api/latest-media", methods=["GET"])
+def api_latest_media():
+    """Return metadata about the latest public/guest captured media."""
+    return _no_cache(jsonify({"success": True, "media": _load_latest_media_meta()})), 200
+
+
+@app.route("/api/latest-media/original-audio", methods=["GET"])
+def serve_latest_original_audio():
+    """Stream the original recorded/uploaded audio for the active guest/public lecture."""
+    media = _load_latest_media_meta()
+    audio_name = media.get("original_audio")
+    if not audio_name:
+        return jsonify({"error": "Original lecture audio is not available."}), 404
+    safe_name = os.path.basename(audio_name)
+    base_dir = os.path.abspath(LATEST_MEDIA_DIR)
+    target = os.path.abspath(os.path.join(base_dir, safe_name))
+    if not target.startswith(base_dir + os.sep):
+        return jsonify({"error": "Invalid audio path."}), 400
+    return _serve_raw_file_with_range(target, media.get("original_audio_mime") or None)
+
+
+@app.route("/api/latest-media/images/<path:filename>", methods=["GET"])
+def serve_latest_image(filename: str):
+    """Serve a captured board image for the active guest/public lecture."""
+    media = _load_latest_media_meta()
+    safe_name = secure_filename(os.path.basename(filename))
+    if not safe_name or safe_name not in (media.get("images") or []):
+        return jsonify({"error": "Captured image not found."}), 404
+    base_dir = os.path.abspath(LATEST_MEDIA_DIR)
+    target = os.path.abspath(os.path.join(base_dir, safe_name))
+    if not target.startswith(base_dir + os.sep):
+        return jsonify({"error": "Invalid image path."}), 400
+    return _serve_raw_file_with_range(target)
 
 def _practice_cache_paths(practice_json_path: str) -> str:
     """Return MP3 cache path paired with the active practice JSON path."""

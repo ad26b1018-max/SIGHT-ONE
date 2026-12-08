@@ -1,4 +1,4 @@
-const CACHE_NAME = "sight-one-pwa-v6";
+const CACHE_NAME = "sight-one-pwa-v7";
 const STATIC_ASSETS = [
   "/manifest.json",
   "/static/icons/icon-192.png",
@@ -33,10 +33,13 @@ self.addEventListener("fetch", (event) => {
   // Never intercept dynamic pages, API sync, IVR webhooks, uploads, downloads, or live audio streams
   if (
     url.pathname === "/" ||
+    url.pathname.startsWith("/studio") ||
+    url.pathname.startsWith("/library") ||
+    url.pathname.startsWith("/notes") ||
+    url.pathname.startsWith("/voice") ||
     url.pathname.startsWith("/login") ||
     url.pathname.startsWith("/auth") ||
     url.pathname.startsWith("/exotel") ||
-    url.pathname.startsWith("/voice") ||
     url.pathname.startsWith("/gather") ||
     url.pathname.startsWith("/upload") ||
     url.pathname.startsWith("/practice") ||
