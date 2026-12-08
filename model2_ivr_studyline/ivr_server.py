@@ -21,6 +21,7 @@ import hashlib
 import tempfile
 import threading
 import urllib.request
+from datetime import timedelta
 from concurrent.futures import ThreadPoolExecutor
 from typing import List, Dict, Any
 from xml.sax.saxutils import escape
@@ -32,6 +33,8 @@ from flask import (
     render_template,
     send_file,
     send_from_directory,
+    session,
+    redirect,
 )
 from werkzeug.utils import secure_filename
 
@@ -52,6 +55,7 @@ from shared.gemini_client import analyze_multimodal_lecture, get_api_key, clean_
 from shared.spatial_descriptor import get_multimodal_analysis_prompt
 from shared.edge_tts_engine import synthesize_speech, DEFAULT_VOICE
 from model1_classroom_studio.pdf_generator import AccessiblePDF, sanitize_pdf_text
+from model2_ivr_studyline.user_store import UserStore, get_or_create_secret_key
 
 # Read API key safely from environment variables (never hardcoded)
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
@@ -69,6 +73,15 @@ if _CUSTOM_DATA_DIR:
     os.makedirs(_CUSTOM_DATA_DIR, exist_ok=True)
 _DATA_ROOT = _CUSTOM_DATA_DIR or IVR_DIR
 
+app.secret_key = get_or_create_secret_key(_DATA_ROOT)
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=30)
+
+USER_DB_PATH = os.path.join(_DATA_ROOT, "sight_one_users.db")
+USER_AUDIO_DIR = os.path.join(_DATA_ROOT, "user_audio")
+user_store = UserStore(USER_DB_PATH)
+
 LESSON_DATA_PATH = os.path.join(_DATA_ROOT, "lesson_data.json")
 DEFAULT_LESSON_FALLBACK_PATH = os.path.join(IVR_DIR, "lesson_data.json")
 SAMPLE_DATA_PATH = os.path.join(IVR_DIR, "sample_data", "sample_lesson_data.json")
@@ -77,6 +90,8 @@ STATIC_DIR = os.path.join(IVR_DIR, "static")
 
 _LESSON_LOCK = threading.Lock()
 _CLOUD_LAST_CHECK = 0.0
+_USER_AUDIO_LOCKS: Dict[str, threading.Lock] = {}
+_USER_AUDIO_LOCKS_GUARD = threading.Lock()
 
 AUDIO_KEY_FILES = {
     "1": "dialpad1_explanation.mp3",
@@ -464,10 +479,161 @@ def _build_display_texts(lesson: dict):
     full_display = "".join(full_parts)
     return summary_display, full_display
 
+def _current_user():
+    """Return the signed-in user dict or None."""
+    uid = session.get("user_id")
+    if not uid:
+        return None
+    user = user_store.get_user_by_id(uid)
+    if not user:
+        session.pop("user_id", None)
+    return user
+
+def _get_user_audio_lock(cache_key: str) -> threading.Lock:
+    """Return a per-file lock for personal lecture MP3 synthesis."""
+    with _USER_AUDIO_LOCKS_GUARD:
+        lock = _USER_AUDIO_LOCKS.get(cache_key)
+        if lock is None:
+            lock = threading.Lock()
+            _USER_AUDIO_LOCKS[cache_key] = lock
+        return lock
+
+@app.route("/login", methods=["GET"])
+def login_page():
+    """Dedicated Sign In & Create Account page."""
+    user = _current_user()
+    if user and request.args.get("switch") != "1":
+        return redirect("/")
+    resp = app.make_response(render_template(
+        "login.html",
+        current_user=user,
+        mode=request.args.get("mode", "login"),
+        error_msg=request.args.get("error", ""),
+    ))
+    return _no_cache(resp)
+
+@app.route("/auth/login", methods=["POST"])
+def auth_login():
+    """Authenticate an existing user via form submit or JSON."""
+    data = request.get_json(silent=True) or request.form or {}
+    ident = (data.get("identifier") or data.get("username") or data.get("email") or "").strip()
+    password = data.get("password") or ""
+    is_json_req = request.is_json or "application/json" in (request.headers.get("Accept") or "")
+
+    user = user_store.authenticate(ident, password)
+    if not user:
+        if is_json_req:
+            return jsonify({"success": False, "error": "Invalid username/email or password."}), 401
+        return redirect("/login?mode=login&error=Invalid+username+or+password")
+
+    session.permanent = True
+    session["user_id"] = user["id"]
+    if is_json_req:
+        return _no_cache(jsonify({"success": True, "user": user})), 200
+    return redirect("/")
+
+@app.route("/auth/register", methods=["POST"])
+def auth_register():
+    """Register a new Sight One user account with personal capture history."""
+    data = request.get_json(silent=True) or request.form or {}
+    username = (data.get("username") or "").strip()
+    full_name = (data.get("full_name") or "").strip()
+    email = (data.get("email") or "").strip()
+    role = (data.get("role") or "Student").strip()
+    password = data.get("password") or ""
+    is_json_req = request.is_json or "application/json" in (request.headers.get("Accept") or "")
+
+    try:
+        user = user_store.create_user(
+            username=username,
+            password=password,
+            full_name=full_name,
+            email=email,
+            role=role,
+        )
+    except ValueError as ve:
+        if is_json_req:
+            return jsonify({"success": False, "error": str(ve)}), 400
+        from urllib.parse import quote_plus
+        return redirect(f"/login?mode=register&error={quote_plus(str(ve))}")
+
+    session.permanent = True
+    session["user_id"] = user["id"]
+    if is_json_req:
+        return _no_cache(jsonify({"success": True, "user": user})), 201
+    return redirect("/")
+
+@app.route("/auth/logout", methods=["GET", "POST"])
+def auth_logout():
+    """Sign out of the current Sight One session."""
+    session.pop("user_id", None)
+    is_json_req = request.is_json or "application/json" in (request.headers.get("Accept") or "")
+    if is_json_req:
+        return _no_cache(jsonify({"success": True})), 200
+    return redirect("/login")
+
+@app.route("/api/me", methods=["GET"])
+def api_me():
+    """Return the signed-in user profile and capture stats (or null if guest)."""
+    user = _current_user()
+    stats = user_store.get_user_stats(user["id"]) if user else None
+    return _no_cache(jsonify({"user": user, "stats": stats})), 200
+
+@app.route("/api/my-lectures", methods=["GET"])
+def api_list_my_lectures():
+    """Return ONLY the signed-in user's captured lecture records."""
+    user = _current_user()
+    if not user:
+        return jsonify({"success": False, "error": "Please sign in to access your saved lectures."}), 401
+    q = request.args.get("q", "")
+    lectures = user_store.list_lectures(user["id"], search_query=q)
+    stats = user_store.get_user_stats(user["id"])
+    return _no_cache(jsonify({"success": True, "lectures": lectures, "stats": stats})), 200
+
+@app.route("/api/my-lectures/<int:lecture_id>", methods=["GET", "DELETE"])
+def api_manage_my_lecture(lecture_id: int):
+    """Fetch full lesson data or delete a specific lecture owned by the signed-in user."""
+    user = _current_user()
+    if not user:
+        return jsonify({"success": False, "error": "Authentication required."}), 401
+
+    if request.method == "DELETE":
+        ok = user_store.delete_lecture(user["id"], lecture_id)
+        if not ok:
+            return jsonify({"success": False, "error": "Lecture not found."}), 404
+        return _no_cache(jsonify({"success": True, "stats": user_store.get_user_stats(user["id"])})), 200
+
+    record = user_store.get_lecture(user["id"], lecture_id)
+    if not record:
+        return jsonify({"success": False, "error": "Lecture not found."}), 404
+    return _no_cache(jsonify({"success": True, "lecture": record})), 200
+
 @app.route("/", methods=["GET"])
 def index():
-    """Mobile-friendly PWA Dashboard with Teacher Upload and Student View."""
-    lesson = load_current_lesson()
+    """Mobile-friendly PWA Dashboard with Personal Library, Live Studio & Study View."""
+    user = _current_user()
+    user_lectures = user_store.list_lectures(user["id"]) if user else []
+    user_stats = user_store.get_user_stats(user["id"]) if user else None
+    active_lecture_id = None
+    active_practice = None
+
+    requested_id = request.args.get("lecture")
+    if user and requested_id and requested_id.isdigit():
+        rec = user_store.get_lecture(user["id"], int(requested_id))
+        if rec:
+            lesson = rec["lesson_data"]
+            active_lecture_id = rec["id"]
+            active_practice = rec.get("practice_data")
+        else:
+            lesson = load_current_lesson()
+    elif user and user_lectures:
+        latest_rec = user_store.get_lecture(user["id"], user_lectures[0]["id"])
+        lesson = latest_rec["lesson_data"] if latest_rec else load_current_lesson()
+        active_lecture_id = latest_rec["id"] if latest_rec else None
+        active_practice = latest_rec.get("practice_data") if latest_rec else None
+    else:
+        lesson = load_current_lesson()
+
     summary_display, full_display = _build_display_texts(lesson)
     version = _get_lesson_version()
     resp = app.make_response(render_template(
@@ -476,6 +642,11 @@ def index():
         summary_display=summary_display,
         full_display=full_display,
         version=version,
+        current_user=user,
+        user_lectures=user_lectures,
+        user_stats=user_stats,
+        active_lecture_id=active_lecture_id,
+        active_practice=active_practice,
     ))
     return _no_cache(resp)
 
@@ -578,15 +749,37 @@ def upload_lecture():
                 audio_mime=resolved_audio_mime,
             )
 
-        _save_lesson_atomically(lesson_data)
+        current_user = _current_user()
+        publish_flag = (request.form.get("publish_to_ivr") or "true").strip().lower()
+        should_publish_ivr = (current_user is None) or (publish_flag not in ("false", "0", "no"))
+        source_type = (request.form.get("source_type") or ("live" if has_audio or len(image_files) > 1 else "manual")).strip()
+        try:
+            duration_sec = int(float(request.form.get("duration_sec") or 0))
+        except Exception:
+            duration_sec = 0
+        snap_count = len(image_files)
 
-        # Kick off non-blocking parallel Dialpad 3/2/1 MP3 pre-generation
-        _synthesize_all_ivr_audio(lesson_data, background=True)
+        saved_lecture = None
+        if current_user is not None:
+            saved_lecture = user_store.save_lecture(
+                user_id=current_user["id"],
+                lesson_data=lesson_data,
+                source_type=source_type,
+                duration_sec=duration_sec,
+                snap_count=snap_count,
+            )
+
+        if should_publish_ivr:
+            _save_lesson_atomically(lesson_data)
+            # Kick off non-blocking parallel Dialpad 3/2/1 MP3 pre-generation
+            _synthesize_all_ivr_audio(lesson_data, background=True)
 
         return _no_cache(jsonify({
             "success": True,
             "lesson_data": lesson_data,
             "version": _get_lesson_version(),
+            "saved_lecture": saved_lecture,
+            "published_to_ivr": should_publish_ivr,
         })), 200
     except Exception as e:
         print(f"[Upload Error] {e}")
@@ -827,6 +1020,43 @@ def _format_practice_speech(practice_data: dict) -> str:
 
     return " ".join(p for p in parts if p)
 
+def _serve_lesson_audio_file(lesson: dict, key_str: str, audio_path: str, lock: threading.Lock, download_flag: bool):
+    """Shared helper to synthesize/cache and serve MP3 for any lesson + dialpad key."""
+    formatter_map = {
+        "1": format_dialpad1_explanation,
+        "2": format_dialpad2_visuals,
+        "3": format_dialpad3_summary,
+    }
+    expected_text = formatter_map[key_str](lesson, include_nav_footer=False)
+
+    os.makedirs(os.path.dirname(os.path.abspath(audio_path)), exist_ok=True)
+    with lock:
+        if not _is_audio_current(audio_path, expected_text):
+            ok = _atomic_synthesize(expected_text, audio_path)
+            if not ok or not os.path.exists(audio_path):
+                return jsonify({"error": "Audio synthesis is temporarily unavailable."}), 503
+
+    response = send_file(
+        audio_path,
+        mimetype="audio/mpeg",
+        as_attachment=download_flag,
+        download_name=AUDIO_DOWNLOAD_NAMES[key_str],
+        conditional=False,
+        max_age=0,
+    )
+    return _no_cache(response)
+
+def _serve_lesson_pdf_file(lesson: dict, key_str: str):
+    """Shared helper to build and serve PDF notes for any lesson + key."""
+    pdf_bytes = _render_lesson_pdf_bytes(lesson, key_str)
+    response = send_file(
+        io.BytesIO(pdf_bytes),
+        mimetype="application/pdf",
+        as_attachment=True,
+        download_name=PDF_DOWNLOAD_NAMES[key_str],
+    )
+    return _no_cache(response)
+
 @app.route("/audio/<key_id>", methods=["GET"])
 def serve_dialpad_audio(key_id: str):
     """Serve AI-generated TTS explanation MP3 for Keys 1, 2, or 3 (supports ?download=1)."""
@@ -836,50 +1066,54 @@ def serve_dialpad_audio(key_id: str):
         return jsonify({"error": "Invalid audio key. Use 1, 2, or 3."}), 404
 
     lesson = load_current_lesson()
-    formatter_map = {
-        "1": format_dialpad1_explanation,
-        "2": format_dialpad2_visuals,
-        "3": format_dialpad3_summary,
-    }
-    expected_text = formatter_map[key_str](lesson, include_nav_footer=False)
-
     audio_path = os.path.join(IVR_DIR, filename)
-    with _AUDIO_KEY_LOCKS[key_str]:
-        if not _is_audio_current(audio_path, expected_text):
-            ok = _atomic_synthesize(expected_text, audio_path)
-            if not ok or not os.path.exists(audio_path):
-                return jsonify({"error": "Audio synthesis is temporarily unavailable."}), 503
-
     download_flag = request.args.get("download", "").lower() in ("1", "true", "yes")
-    download_name = AUDIO_DOWNLOAD_NAMES[key_str]
-    response = send_file(
-        audio_path,
-        mimetype="audio/mpeg",
-        as_attachment=download_flag,
-        download_name=download_name,
-        conditional=False,
-        max_age=0,
-    )
-    return _no_cache(response)
+    return _serve_lesson_audio_file(lesson, key_str, audio_path, _AUDIO_KEY_LOCKS[key_str], download_flag)
+
+@app.route("/api/my-lectures/<int:lecture_id>/audio/<key_id>", methods=["GET"])
+def serve_personal_lecture_audio(lecture_id: int, key_id: str):
+    """Serve/download MP3 explanation specifically for a logged-in user's saved lecture."""
+    user = _current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+
+    key_str = str(key_id)
+    if key_str not in AUDIO_KEY_FILES:
+        return jsonify({"error": "Invalid audio key. Use 1, 2, or 3."}), 404
+
+    record = user_store.get_lecture(user["id"], lecture_id)
+    if not record:
+        return jsonify({"error": "Lecture not found."}), 404
+
+    user_dir = os.path.join(USER_AUDIO_DIR, str(user["id"]))
+    audio_path = os.path.join(user_dir, f"lecture_{lecture_id}_key_{key_str}.mp3")
+    lock = _get_user_audio_lock(audio_path)
+    download_flag = request.args.get("download", "").lower() in ("1", "true", "yes")
+    return _serve_lesson_audio_file(record["lesson_data"], key_str, audio_path, lock, download_flag)
 
 @app.route("/download/pdf/<key_id>", methods=["GET"])
 def download_lesson_pdf(key_id: str):
     """Download clean AI-generated study PDF for Key 1, Key 2, Key 3, or Complete Lecture ('all')."""
     key_str = str(key_id).lower()
-    download_name = PDF_DOWNLOAD_NAMES.get(key_str)
-    if not download_name:
+    if key_str not in PDF_DOWNLOAD_NAMES:
+        return jsonify({"error": "Invalid PDF key. Use 1, 2, 3, or all."}), 404
+    return _serve_lesson_pdf_file(load_current_lesson(), key_str)
+
+@app.route("/api/my-lectures/<int:lecture_id>/pdf/<key_id>", methods=["GET"])
+def download_personal_lecture_pdf(lecture_id: int, key_id: str):
+    """Download PDF notes specifically for a logged-in user's saved lecture."""
+    user = _current_user()
+    if not user:
+        return jsonify({"error": "Authentication required."}), 401
+
+    key_str = str(key_id).lower()
+    if key_str not in PDF_DOWNLOAD_NAMES:
         return jsonify({"error": "Invalid PDF key. Use 1, 2, 3, or all."}), 404
 
-    lesson = load_current_lesson()
-    pdf_bytes = _render_lesson_pdf_bytes(lesson, key_str)
-    response = send_file(
-        io.BytesIO(pdf_bytes),
-        mimetype="application/pdf",
-        as_attachment=True,
-        download_name=download_name,
-    )
-    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
-    return response
+    record = user_store.get_lecture(user["id"], lecture_id)
+    if not record:
+        return jsonify({"error": "Lecture not found."}), 404
+    return _serve_lesson_pdf_file(record["lesson_data"], key_str)
 
 def _practice_cache_paths(practice_json_path: str) -> str:
     """Return MP3 cache path paired with the active practice JSON path."""
@@ -923,6 +1157,15 @@ def generate_practice_questions():
         }), 500
 
     lesson = load_current_lesson()
+    target_lecture_id = payload.get("lecture_id")
+    current_user = _current_user()
+    if current_user and target_lecture_id:
+        try:
+            rec = user_store.get_lecture(current_user["id"], int(target_lecture_id))
+            if rec and rec.get("lesson_data"):
+                lesson = rec["lesson_data"]
+        except Exception:
+            pass
     title = lesson.get("lesson_title", "Classroom Lecture")
     subject = lesson.get("subject_area", "General")
     summary = lesson.get("lecture_summary_3_to_5_min") or lesson.get("two_sentence_summary") or ""
@@ -981,14 +1224,18 @@ Note: For Short Answer questions, set "options" to an empty list [].
         practice_data.setdefault("question_type", question_type)
         practice_data["questions"] = questions[:5]
 
-        target_practice_path = PRACTICE_DATA_PATH
-        tmp_practice = f"{target_practice_path}.tmp"
-        with open(tmp_practice, "w", encoding="utf-8") as f:
-            json.dump(practice_data, f, indent=2, ensure_ascii=False)
-        os.replace(tmp_practice, target_practice_path)
-
-        # Pre-warm Practice Questions MP3 in background so clicking Download MP3 is near-instant
-        _TTS_EXECUTOR.submit(_get_or_build_practice_mp3, practice_data, target_practice_path)
+        if current_user and target_lecture_id:
+            try:
+                user_store.update_lecture_practice(current_user["id"], int(target_lecture_id), practice_data)
+            except Exception:
+                pass
+        else:
+            target_practice_path = PRACTICE_DATA_PATH
+            tmp_practice = f"{target_practice_path}.tmp"
+            with open(tmp_practice, "w", encoding="utf-8") as f:
+                json.dump(practice_data, f, indent=2, ensure_ascii=False)
+            os.replace(tmp_practice, target_practice_path)
+            _TTS_EXECUTOR.submit(_get_or_build_practice_mp3, practice_data, target_practice_path)
 
         return jsonify({"success": True, "practice": practice_data}), 200
     except Exception as e:

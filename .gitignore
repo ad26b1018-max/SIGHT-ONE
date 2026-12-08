@@ -29,6 +29,15 @@ temp_upload/
 model1_classroom_studio/temp_upload/
 model1_classroom_studio/recorded_lecture/
 
+# Local user DB, session secrets, and personal cached audio
+*.db
+*.db-wal
+*.db-shm
+*.sha256
+.flask_secret
+model2_ivr_studyline/user_audio/
+model2_ivr_studyline/practice_questions.mp3
+
 # Ephemeral synthesized audio/PDF artifacts
 model2_ivr_studyline/temp_call_audio.mp3
 model2_ivr_studyline/simulated_phone_audio.mp3

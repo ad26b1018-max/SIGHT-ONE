@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Sign In — Sight One</title>
+  <link rel="manifest" href="/manifest.json" />
+  <meta name="theme-color" content="#6c4ef6" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body class="auth-body">
+  <div class="auth-shell">
+    <aside class="auth-showcase">
+      <div class="auth-brand">
+        <img src="/static/icons/icon-192.png" alt="Sight One" />
+        <div>
+          <div class="auth-brand-name">Sight One</div>
+          <div class="auth-brand-tag">Personal Classroom Library &amp; Audio Study Studio</div>
+        </div>
+      </div>
+
+      <h1 class="auth-hero-title">Keep every lecture you capture organized in your own account.</h1>
+      <p class="auth-hero-copy">
+        Sign in from your phone or laptop to save recordings, whiteboard explanations, audio MP3s, PDF notes, and practice sets privately under your profile—separate from the public IVR line.
+      </p>
+
+      <div class="auth-feature-list">
+        <div class="auth-feature-item">
+          <span class="auth-feature-dot"></span>
+          <div><strong>Private Lecture Archive</strong> — Every recording and board snapshot saves directly to your personal library.</div>
+        </div>
+        <div class="auth-feature-item">
+          <span class="auth-feature-dot"></span>
+          <div><strong>Access Across Devices</strong> — Open your saved audio explanations, PDFs, and practice sheets on any phone or browser.</div>
+        </div>
+        <div class="auth-feature-item">
+          <span class="auth-feature-dot"></span>
+          <div><strong>Optional IVR Line Sync</strong> — Choose whether a recording stays private or also updates the 2G dial-in line.</div>
+        </div>
+      </div>
+    </aside>
+
+    <main class="auth-card-wrap">
+      <div class="auth-card">
+        <div class="auth-tabs" role="tablist">
+          <button id="authTabLogin" class="auth-tab {% if mode != 'register' %}active{% endif %}" type="button">Sign In</button>
+          <button id="authTabRegister" class="auth-tab {% if mode == 'register' %}active{% endif %}" type="button">Create Account</button>
+        </div>
+
+        {% if error_msg %}
+          <div class="alert alert-error" style="margin-bottom: 14px;" role="alert">{{ error_msg }}</div>
+        {% endif %}
+
+        <!-- Sign In Form -->
+        <form id="loginForm" action="/auth/login" method="POST" class="{% if mode == 'register' %}hidden{% endif %}">
+          <h2 class="auth-form-title">Welcome back</h2>
+          <p class="auth-form-sub">Sign in to view your saved classes and recordings.</p>
+
+          <div class="form-group">
+            <label for="loginIdentifier">Username or Email</label>
+            <input id="loginIdentifier" name="identifier" type="text" autocomplete="username" required placeholder="e.g., ananya or ananya@school.edu" />
+          </div>
+
+          <div class="form-group">
+            <label for="loginPassword">Password</label>
+            <input id="loginPassword" name="password" type="password" autocomplete="current-password" required placeholder="Enter your password" />
+          </div>
+
+          <button class="btn btn-violet btn-full" type="submit">Sign In to Sight One</button>
+        </form>
+
+        <!-- Create Account Form -->
+        <form id="registerForm" action="/auth/register" method="POST" class="{% if mode != 'register' %}hidden{% endif %}">
+          <h2 class="auth-form-title">Create your account</h2>
+          <p class="auth-form-sub">Set up a personal profile so your captured classes stay saved for later.</p>
+
+          <div class="form-group">
+            <label for="regFullName">Full Name</label>
+            <input id="regFullName" name="full_name" type="text" autocomplete="name" required placeholder="e.g., Ananya Sharma" />
+          </div>
+
+          <div class="auth-form-grid">
+            <div class="form-group">
+              <label for="regUsername">Username</label>
+              <input id="regUsername" name="username" type="text" autocomplete="username" required minlength="3" placeholder="ananya" />
+            </div>
+            <div class="form-group">
+              <label for="regRole">Role</label>
+              <select id="regRole" name="role">
+                <option value="Student" selected>Student</option>
+                <option value="Teacher">Teacher</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="regEmail">Email (optional)</label>
+            <input id="regEmail" name="email" type="email" autocomplete="email" placeholder="ananya@example.com" />
+          </div>
+
+          <div class="form-group">
+            <label for="regPassword">Password (min 4 characters)</label>
+            <input id="regPassword" name="password" type="password" autocomplete="new-password" required minlength="4" placeholder="Create a password" />
+          </div>
+
+          <button class="btn btn-violet btn-full" type="submit">Create Account &amp; Open Studio</button>
+        </form>
+
+        <div class="auth-footer-links">
+          <a href="/" class="auth-guest-link">Continue to Studio without signing in</a>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      if (localStorage.getItem("sightOneHighContrast") === "true") {
+        document.body.classList.add("high-contrast");
+      }
+      const tabLogin = document.getElementById("authTabLogin");
+      const tabReg = document.getElementById("authTabRegister");
+      const loginForm = document.getElementById("loginForm");
+      const regForm = document.getElementById("registerForm");
+
+      function show(which) {
+        const isReg = which === "register";
+        tabLogin.classList.toggle("active", !isReg);
+        tabReg.classList.toggle("active", isReg);
+        loginForm.classList.toggle("hidden", isReg);
+        regForm.classList.toggle("hidden", !isReg);
+      }
+
+      tabLogin?.addEventListener("click", () => show("login"));
+      tabReg?.addEventListener("click", () => show("register"));
+    })();
+  </script>
+</body>
+</html>

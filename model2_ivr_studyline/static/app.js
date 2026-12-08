@@ -4,6 +4,10 @@
   // =========================================================================
   let deferredInstallPrompt = null;
   let currentPlaybackRate = 1.0;
+  const isAuthenticated = document.body?.dataset?.authenticated === "true";
+  let activeLectureId = document.body?.dataset?.activeLectureId
+    ? parseInt(document.body.dataset.activeLectureId, 10)
+    : null;
 
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", () => {
@@ -499,6 +503,11 @@
     const modelChoice = document.getElementById("modelSelectInput")?.value || "gemini-3.5-flash-lite";
     if (titleHint) formData.append("lesson_title", titleHint);
     formData.append("model_name", modelChoice);
+    const publishToggle = document.getElementById("publishToIvrToggle");
+    const publishToIvr = isAuthenticated ? Boolean(publishToggle?.checked) : true;
+    formData.append("publish_to_ivr", publishToIvr ? "true" : "false");
+    formData.append("source_type", "live");
+    formData.append("duration_sec", String(recStartTime ? Math.max(0, Math.floor((Date.now() - recStartTime) / 1000)) : 0));
 
     if (audioBlob && audioBlob.size > 0) {
       const cleanMime = (mimeType || "audio/webm").split(";")[0].trim();
@@ -516,15 +525,22 @@
       }
 
       pendingLivePayload = null;
-      refreshStudentView(data.lesson_data, data.version);
+      const savedId = data.saved_lecture?.id || null;
+      refreshStudentView(data.lesson_data, data.version, savedId);
+      if (isAuthenticated) refreshMyLectures(document.getElementById("librarySearchInput")?.value || "");
 
       playEarcon("success");
-      speak("Lecture is now live on Sight One");
+      speak(isAuthenticated && !data.published_to_ivr
+        ? "Lecture saved to your personal Sight One account"
+        : "Lecture is now live on Sight One");
 
       statusAlert.className = "alert alert-success";
+      const destLabel = isAuthenticated && !data.published_to_ivr
+        ? "Saved privately to your personal library."
+        : "Published live to Sight One &amp; Phone IVR (Keys 1, 2, 3).";
       statusAlert.innerHTML =
-        `<strong>Published live to Sight One &amp; Phone IVR.</strong><br/>` +
-        `Topic: <em>${escapeHtml(data.lesson_data?.lesson_title || "Class Lecture")}</em> — Keys 1, 2, and 3 updated.`;
+        `<strong>${destLabel}</strong><br/>` +
+        `Topic: <em>${escapeHtml(data.lesson_data?.lesson_title || "Class Lecture")}</em>`;
 
       if (window.innerWidth <= 900) setMobileSection("student");
       activateTab("3");
@@ -1088,7 +1104,15 @@
     if (studentSyncStatus) studentSyncStatus.textContent = msg;
   }
 
-  function refreshStudentView(lesson, versionTs) {
+  function refreshStudentView(lesson, versionTs, lectureIdOverride) {
+    if (lectureIdOverride !== undefined) {
+      activeLectureId = lectureIdOverride;
+      document.body.dataset.activeLectureId = activeLectureId ? String(activeLectureId) : "";
+    }
+    const headingEl = document.getElementById("studentHeading");
+    if (headingEl) {
+      headingEl.textContent = activeLectureId ? `Personal Lecture #${activeLectureId}` : "Student Study View";
+    }
     const titleEl = document.getElementById("studentLessonTitle");
     const subjectEl = document.getElementById("studentSubjectBadge");
     const key1Text = document.getElementById("key1Content");
@@ -1146,10 +1170,12 @@
     const bust = `${ts}_${Date.now()}`;
     currentLessonVersion = ts;
     if (studentSection) studentSection.dataset.version = String(ts);
+    const audioPrefix = activeLectureId ? `/api/my-lectures/${activeLectureId}/audio` : "/audio";
+    const pdfPrefix = activeLectureId ? `/api/my-lectures/${activeLectureId}/pdf` : "/download/pdf";
     [
-      [document.getElementById("audioPlayer1"), `/audio/1?v=${bust}`],
-      [document.getElementById("audioPlayer2"), `/audio/2?v=${bust}`],
-      [document.getElementById("audioPlayer3"), `/audio/3?v=${bust}`]
+      [document.getElementById("audioPlayer1"), `${audioPrefix}/1?v=${bust}`],
+      [document.getElementById("audioPlayer2"), `${audioPrefix}/2?v=${bust}`],
+      [document.getElementById("audioPlayer3"), `${audioPrefix}/3?v=${bust}`]
     ].forEach(([el, nextSrc]) => {
       if (!el) return;
       try { el.pause(); } catch (e) {}
@@ -1160,28 +1186,44 @@
 
     // Update AI Audio & PDF download links with fresh version query
     const dlMap = {
-      dlAudio1: `/audio/1?download=1&v=${ts}`,
-      dlAudio2: `/audio/2?download=1&v=${ts}`,
-      dlAudio3: `/audio/3?download=1&v=${ts}`,
-      dlPdf1: `/download/pdf/1?v=${ts}`,
-      dlPdf2: `/download/pdf/2?v=${ts}`,
-      dlPdf3: `/download/pdf/3?v=${ts}`,
-      dlPdfAll: `/download/pdf/all?v=${ts}`
+      dlAudio1: `${audioPrefix}/1?download=1&v=${ts}`,
+      dlAudio2: `${audioPrefix}/2?download=1&v=${ts}`,
+      dlAudio3: `${audioPrefix}/3?download=1&v=${ts}`,
+      dlPdf1: `${pdfPrefix}/1?v=${ts}`,
+      dlPdf2: `${pdfPrefix}/2?v=${ts}`,
+      dlPdf3: `${pdfPrefix}/3?v=${ts}`,
+      dlPdfAll: `${pdfPrefix}/all?v=${ts}`
     };
     Object.entries(dlMap).forEach(([id, href]) => {
       const el = document.getElementById(id);
       if (el) el.setAttribute("href", href);
     });
-    updateSyncStatusText(`Synced with live server (${new Date().toLocaleTimeString()})`);
+    updateSyncStatusText(
+      activeLectureId
+        ? `Viewing your saved lecture #${activeLectureId} (${new Date().toLocaleTimeString()})`
+        : `Synced with live server (${new Date().toLocaleTimeString()})`
+    );
   }
 
   async function syncLatestLesson(manual = false) {
     if (isRecording || isUploading) return;
+    // Do not overwrite a signed-in user's personal lecture view with public IVR sync during background polling
+    if (isAuthenticated && activeLectureId && !manual) {
+      return;
+    }
     if (manual && syncLatestBtn) {
       syncLatestBtn.disabled = true;
       syncLatestBtn.textContent = "Syncing...";
     }
     try {
+      if (isAuthenticated && manual) {
+        await refreshMyLectures(document.getElementById("librarySearchInput")?.value || "");
+        if (activeLectureId) {
+          await openSavedLecture(activeLectureId, false);
+          updateSyncStatusText(`Personal archive synced (${new Date().toLocaleTimeString()})`);
+          return;
+        }
+      }
       const res = await fetch(`/api/sync?t=${Date.now()}`, { cache: "no-store" });
       if (!res.ok) return;
       const data = await res.json();
@@ -1192,7 +1234,7 @@
       const changed = (data.version && data.version !== currentLessonVersion) || (remoteTitle && remoteTitle !== localTitle);
 
       if (changed) {
-        refreshStudentView(data.lesson_data, data.version);
+        refreshStudentView(data.lesson_data, data.version, null);
         if (manual) {
           playEarcon("success");
           speak("Loaded latest lecture from server");
@@ -1377,7 +1419,8 @@
           difficulty,
           question_type: questionType,
           custom_request: customRequest,
-          model_name: modelChoice
+          model_name: modelChoice,
+          lecture_id: activeLectureId || null
         })
       });
       const data = await res.json();
@@ -1479,16 +1522,29 @@
 
     isUploading = true;
     try {
-      const response = await fetch("/upload", { method: "POST", body: new FormData(uploadForm), cache: "no-store" });
+      const formData = new FormData(uploadForm);
+      const publishToggle = document.getElementById("publishToIvrToggle");
+      const publishToIvr = isAuthenticated ? Boolean(publishToggle?.checked) : true;
+      formData.append("publish_to_ivr", publishToIvr ? "true" : "false");
+      formData.append("source_type", "manual");
+
+      const response = await fetch("/upload", { method: "POST", body: formData, cache: "no-store" });
       const data = await parseJsonResponse(response);
       if (!response.ok || !data.success) {
         throw new Error(data.error || "Failed to process lecture.");
       }
-      refreshStudentView(data.lesson_data, data.version);
+      const savedId = data.saved_lecture?.id || null;
+      refreshStudentView(data.lesson_data, data.version, savedId);
+      if (isAuthenticated) refreshMyLectures(document.getElementById("librarySearchInput")?.value || "");
       playEarcon("success");
-      speak("Lecture is now live on Sight One");
+      speak(isAuthenticated && !data.published_to_ivr
+        ? "Lecture saved to your personal Sight One account"
+        : "Lecture is now live on Sight One");
       statusAlert.className = "alert alert-success";
-      statusAlert.innerHTML = `<strong>Published live to Sight One &amp; Phone IVR.</strong> Topic: <em>${escapeHtml(data.lesson_data?.lesson_title || "Updated Lecture")}</em>`;
+      const destLabel = isAuthenticated && !data.published_to_ivr
+        ? "Saved privately to your personal library."
+        : "Published live to Sight One &amp; Phone IVR.";
+      statusAlert.innerHTML = `<strong>${destLabel}</strong> Topic: <em>${escapeHtml(data.lesson_data?.lesson_title || "Updated Lecture")}</em>`;
       if (window.innerWidth <= 900) setMobileSection("student");
       activateTab("3");
     } catch (err) {
@@ -1501,4 +1557,210 @@
       submitBtn.textContent = "Process & Publish Manual Files";
     }
   });
+
+  // =========================================================================
+  // 9. PERSONAL ACCOUNT LIBRARY, SIDEBAR DRAWER & DASHBOARD NAVIGATION
+  // =========================================================================
+  const appSidebar = document.getElementById("appSidebar");
+  const openSidebarBtn = document.getElementById("openSidebarBtn");
+  const closeSidebarBtn = document.getElementById("closeSidebarBtn");
+  const librarySearchInput = document.getElementById("librarySearchInput");
+  const myLecturesGrid = document.getElementById("myLecturesGrid");
+  const railRecentList = document.getElementById("railRecentList");
+  const libraryCountBadge = document.getElementById("libraryCountBadge");
+
+  openSidebarBtn?.addEventListener("click", () => appSidebar?.classList.add("open"));
+  closeSidebarBtn?.addEventListener("click", () => appSidebar?.classList.remove("open"));
+
+  document.querySelectorAll("[data-nav-target]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-nav-target]").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      appSidebar?.classList.remove("open");
+      const targetId = btn.getAttribute("data-nav-target");
+      if (targetId === "top") {
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        return;
+      }
+      if (targetId === "teacherSection" && window.innerWidth <= 960) {
+        setMobileSection("teacher");
+      } else if (targetId === "studentSection" && window.innerWidth <= 960) {
+        setMobileSection("student");
+      }
+      const el = document.getElementById(targetId);
+      el?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  });
+
+  document.getElementById("heroStartBtn")?.addEventListener("click", () => {
+    if (window.innerWidth <= 960) setMobileSection("teacher");
+    document.getElementById("teacherSection")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    startLiveRecording(false);
+  });
+
+  document.getElementById("heroLibraryBtn")?.addEventListener("click", () => {
+    const dest = isAuthenticated
+      ? document.getElementById("librarySection")
+      : document.getElementById("studentSection");
+    if (!isAuthenticated && window.innerWidth <= 960) setMobileSection("student");
+    dest?.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+
+  document.querySelectorAll("[data-quick-tab]").forEach((tile) => {
+    tile.addEventListener("click", () => {
+      const tabKey = tile.getAttribute("data-quick-tab") || "3";
+      if (window.innerWidth <= 960) setMobileSection("student");
+      activateTab(tabKey);
+      document.getElementById("studentSection")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  });
+
+  async function refreshMyLectures(query = "") {
+    if (!isAuthenticated || !myLecturesGrid) return;
+    try {
+      const res = await fetch(`/api/my-lectures?q=${encodeURIComponent(query)}&t=${Date.now()}`, { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!data?.success) return;
+      const items = Array.isArray(data.lectures) ? data.lectures : [];
+
+      if (libraryCountBadge) {
+        libraryCountBadge.textContent = `${items.length} saved`;
+      }
+
+      if (items.length === 0) {
+        myLecturesGrid.innerHTML = `<div class="empty-library-box">${
+          query
+            ? `No captured lectures matching "${escapeHtml(query)}".`
+            : "No captures saved yet. Record a live class or upload notes below to save your first lecture."
+        }</div>`;
+      } else {
+        myLecturesGrid.innerHTML = items
+          .map((item) => {
+            const isActive = activeLectureId && Number(activeLectureId) === Number(item.id);
+            return `
+              <article class="lecture-card ${isActive ? "active-record" : ""}" data-lecture-id="${item.id}">
+                <div class="lecture-card-top">
+                  <span class="subject-pill">${escapeHtml(item.subject_area || "General")}</span>
+                  <span class="lecture-date">${escapeHtml(item.created_display || "")}</span>
+                </div>
+                <h3 class="lecture-card-title">${escapeHtml(item.lesson_title || "Classroom Lecture")}</h3>
+                <p class="lecture-card-summary">${escapeHtml(item.two_sentence_summary || "Click Open to review explanation, audio, or PDF.")}</p>
+                <div class="lecture-card-actions">
+                  <button class="btn btn-violet btn-xs open-saved-btn" type="button" data-lecture-id="${item.id}">Open</button>
+                  <a class="btn btn-secondary btn-xs" href="/api/my-lectures/${item.id}/audio/3?download=1" style="text-decoration: none;">MP3</a>
+                  <a class="btn btn-secondary btn-xs" href="/api/my-lectures/${item.id}/pdf/all" style="text-decoration: none;">PDF</a>
+                  <button class="btn btn-secondary btn-xs delete-saved-btn" type="button" data-lecture-id="${item.id}">Delete</button>
+                </div>
+              </article>
+            `;
+          })
+          .join("");
+      }
+
+      if (railRecentList && !query) {
+        if (items.length === 0) {
+          railRecentList.innerHTML = '<p class="rail-empty-note">Your recently recorded lectures will appear here for one-tap access.</p>';
+        } else {
+          railRecentList.innerHTML = items.slice(0, 5)
+            .map((item) => `
+              <div class="rail-list-item">
+                <div class="rail-item-avatar">${escapeHtml((item.subject_area || "LE").slice(0, 2).toUpperCase())}</div>
+                <div class="rail-item-body">
+                  <div class="rail-item-title">${escapeHtml(item.lesson_title || "Lecture")}</div>
+                  <div class="rail-item-sub">${escapeHtml(item.subject_area || "General")} · ${escapeHtml(item.created_display || "")}</div>
+                </div>
+                <button class="btn btn-secondary btn-xs open-saved-btn" type="button" data-lecture-id="${item.id}">Open</button>
+              </div>
+            `)
+            .join("");
+        }
+      }
+    } catch (e) {
+      console.warn("[Sight One Library] Refresh failed:", e);
+    }
+  }
+
+  async function openSavedLecture(lectureId, announce = true) {
+    if (!lectureId) return;
+    try {
+      const res = await fetch(`/api/my-lectures/${lectureId}?t=${Date.now()}`, { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!data?.success || !data.lecture?.lesson_data) return;
+
+      const rec = data.lecture;
+      refreshStudentView(rec.lesson_data, Date.now(), rec.id);
+      if (rec.practice_data) {
+        currentPracticeData = rec.practice_data;
+        renderPracticeQuestions(currentPracticeData);
+      } else {
+        currentPracticeData = null;
+        if (practiceQuestionsList) practiceQuestionsList.innerHTML = "";
+        readAllPracticeBtn?.classList.add("hidden");
+        downloadPracticeMp3Btn?.classList.add("hidden");
+        downloadPracticePdfBtn?.classList.add("hidden");
+      }
+
+      document.querySelectorAll(".lecture-card").forEach((c) => {
+        c.classList.toggle("active-record", Number(c.dataset.lectureId) === Number(rec.id));
+      });
+
+      if (announce) {
+        if (window.innerWidth <= 960) setMobileSection("student");
+        document.getElementById("studentSection")?.scrollIntoView({ behavior: "smooth", block: "start" });
+        speak(`Opened ${rec.lesson_title || "saved lecture"}`);
+      }
+    } catch (e) {
+      console.warn("[Sight One Library] Open failed:", e);
+    }
+  }
+
+  document.addEventListener("click", async (ev) => {
+    const openBtn = ev.target.closest?.(".open-saved-btn");
+    if (openBtn) {
+      const id = parseInt(openBtn.getAttribute("data-lecture-id") || "0", 10);
+      if (id) openSavedLecture(id, true);
+      return;
+    }
+
+    const delBtn = ev.target.closest?.(".delete-saved-btn");
+    if (delBtn) {
+      const id = parseInt(delBtn.getAttribute("data-lecture-id") || "0", 10);
+      if (!id) return;
+      delBtn.disabled = true;
+      try {
+        const res = await fetch(`/api/my-lectures/${id}`, { method: "DELETE" });
+        if (res.ok) {
+          if (Number(activeLectureId) === id) activeLectureId = null;
+          await refreshMyLectures(librarySearchInput?.value || "");
+          speak("Deleted saved lecture");
+        }
+      } finally {
+        delBtn.disabled = false;
+      }
+    }
+  });
+
+  let searchDebounce = null;
+  librarySearchInput?.addEventListener("input", () => {
+    clearTimeout(searchDebounce);
+    searchDebounce = setTimeout(() => {
+      if (isAuthenticated) {
+        refreshMyLectures(librarySearchInput.value.trim());
+      }
+    }, 180);
+  });
+
+  // Restore saved practice questions attached to the active lecture on initial page load
+  const initialPracticeScript = document.getElementById("initialPracticeJson");
+  if (initialPracticeScript) {
+    try {
+      const parsedPractice = JSON.parse(initialPracticeScript.textContent || "null");
+      if (parsedPractice && Array.isArray(parsedPractice.questions) && parsedPractice.questions.length > 0) {
+        currentPracticeData = parsedPractice;
+        renderPracticeQuestions(currentPracticeData);
+      }
+    } catch (e) {}
+  }
 })();
