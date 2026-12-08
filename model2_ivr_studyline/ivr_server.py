@@ -12,6 +12,7 @@ Features:
 """
 
 import os
+import gc
 import sys
 import json
 import re
@@ -37,6 +38,7 @@ from flask import (
     redirect,
 )
 from werkzeug.utils import secure_filename
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 IVR_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -65,7 +67,9 @@ app = Flask(
     template_folder=os.path.join(IVR_DIR, "templates"),
     static_folder=os.path.join(IVR_DIR, "static"),
 )
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
 app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024  # 100 MB max upload
+ASSET_VERSION = "20261208c"
 
 # Default lesson data paths (supports optional persistent disk SIGHT_ONE_DATA_DIR / DATA_DIR)
 _CUSTOM_DATA_DIR = (os.environ.get("SIGHT_ONE_DATA_DIR") or os.environ.get("DATA_DIR") or "").strip()
@@ -99,10 +103,9 @@ AUDIO_KEY_FILES = {
     "3": "dialpad3_summary.mp3",
 }
 
-_TTS_EXECUTOR = ThreadPoolExecutor(max_workers=4)
+_TTS_EXECUTOR = ThreadPoolExecutor(max_workers=2)
 _AUDIO_KEY_LOCKS = {k: threading.Lock() for k in AUDIO_KEY_FILES}
 _PRACTICE_MP3_LOCK = threading.Lock()
-_PRACTICE_MP3_HASHES: Dict[str, str] = {}
 
 AUDIO_DOWNLOAD_NAMES = {
     "1": "SightOne_AI_Full_Explanation.mp3",
@@ -503,12 +506,13 @@ def login_page():
     """Dedicated Sign In & Create Account page."""
     user = _current_user()
     if user and request.args.get("switch") != "1":
-        return redirect("/")
+        return _no_cache(redirect("/"))
     resp = app.make_response(render_template(
         "login.html",
         current_user=user,
         mode=request.args.get("mode", "login"),
         error_msg=request.args.get("error", ""),
+        asset_version=ASSET_VERSION,
     ))
     return _no_cache(resp)
 
@@ -523,14 +527,14 @@ def auth_login():
     user = user_store.authenticate(ident, password)
     if not user:
         if is_json_req:
-            return jsonify({"success": False, "error": "Invalid username/email or password."}), 401
-        return redirect("/login?mode=login&error=Invalid+username+or+password")
+            return _no_cache(jsonify({"success": False, "error": "Invalid username/email or password."})), 401
+        return _no_cache(redirect("/login?mode=login&error=Invalid+username+or+password"))
 
     session.permanent = True
     session["user_id"] = user["id"]
     if is_json_req:
         return _no_cache(jsonify({"success": True, "user": user})), 200
-    return redirect("/")
+    return _no_cache(redirect(f"/?v={int(time.time() * 1000)}"))
 
 @app.route("/auth/register", methods=["POST"])
 def auth_register():
@@ -553,15 +557,15 @@ def auth_register():
         )
     except ValueError as ve:
         if is_json_req:
-            return jsonify({"success": False, "error": str(ve)}), 400
+            return _no_cache(jsonify({"success": False, "error": str(ve)})), 400
         from urllib.parse import quote_plus
-        return redirect(f"/login?mode=register&error={quote_plus(str(ve))}")
+        return _no_cache(redirect(f"/login?mode=register&error={quote_plus(str(ve))}"))
 
     session.permanent = True
     session["user_id"] = user["id"]
     if is_json_req:
         return _no_cache(jsonify({"success": True, "user": user})), 201
-    return redirect("/")
+    return _no_cache(redirect(f"/?v={int(time.time() * 1000)}"))
 
 @app.route("/auth/logout", methods=["GET", "POST"])
 def auth_logout():
@@ -570,7 +574,7 @@ def auth_logout():
     is_json_req = request.is_json or "application/json" in (request.headers.get("Accept") or "")
     if is_json_req:
         return _no_cache(jsonify({"success": True})), 200
-    return redirect("/login")
+    return _no_cache(redirect("/login"))
 
 @app.route("/api/me", methods=["GET"])
 def api_me():
@@ -590,6 +594,30 @@ def api_list_my_lectures():
     stats = user_store.get_user_stats(user["id"])
     return _no_cache(jsonify({"success": True, "lectures": lectures, "stats": stats})), 200
 
+def _prewarm_personal_lecture_audio(user_id: int, lecture_id: int, lesson_data: dict):
+    """Pre-synthesize Keys 3, 2, 1 in background for a user's saved lecture."""
+    formatter_map = {
+        "3": format_dialpad3_summary,
+        "2": format_dialpad2_visuals,
+        "1": format_dialpad1_explanation,
+    }
+    user_dir = os.path.join(USER_AUDIO_DIR, str(user_id))
+    os.makedirs(user_dir, exist_ok=True)
+    for key_str, formatter in formatter_map.items():
+        audio_path = os.path.join(user_dir, f"lecture_{lecture_id}_key_{key_str}.mp3")
+        expected_text = formatter(lesson_data, include_nav_footer=False)
+        lock = _get_user_audio_lock(audio_path)
+
+        def _task(p=audio_path, txt=expected_text, lk=lock):
+            try:
+                with lk:
+                    if not _is_audio_current(p, txt):
+                        _atomic_synthesize(txt, p)
+            except Exception as err:
+                print(f"[Personal TTS Warning] {err}")
+
+        _TTS_EXECUTOR.submit(_task)
+
 @app.route("/api/my-lectures/<int:lecture_id>", methods=["GET", "DELETE"])
 def api_manage_my_lecture(lecture_id: int):
     """Fetch full lesson data or delete a specific lecture owned by the signed-in user."""
@@ -606,6 +634,7 @@ def api_manage_my_lecture(lecture_id: int):
     record = user_store.get_lecture(user["id"], lecture_id)
     if not record:
         return jsonify({"success": False, "error": "Lecture not found."}), 404
+    _prewarm_personal_lecture_audio(user["id"], lecture_id, record["lesson_data"])
     return _no_cache(jsonify({"success": True, "lecture": record})), 200
 
 @app.route("/", methods=["GET"])
@@ -634,6 +663,9 @@ def index():
     else:
         lesson = load_current_lesson()
 
+    if user and active_lecture_id:
+        _prewarm_personal_lecture_audio(user["id"], active_lecture_id, lesson)
+
     summary_display, full_display = _build_display_texts(lesson)
     version = _get_lesson_version()
     resp = app.make_response(render_template(
@@ -642,6 +674,7 @@ def index():
         summary_display=summary_display,
         full_display=full_display,
         version=version,
+        asset_version=ASSET_VERSION,
         current_user=user,
         user_lectures=user_lectures,
         user_stats=user_stats,
@@ -768,12 +801,14 @@ def upload_lecture():
                 duration_sec=duration_sec,
                 snap_count=snap_count,
             )
+            _prewarm_personal_lecture_audio(current_user["id"], saved_lecture["id"], lesson_data)
 
         if should_publish_ivr:
             _save_lesson_atomically(lesson_data)
             # Kick off non-blocking parallel Dialpad 3/2/1 MP3 pre-generation
             _synthesize_all_ivr_audio(lesson_data, background=True)
 
+        gc.collect()
         return _no_cache(jsonify({
             "success": True,
             "lesson_data": lesson_data,
@@ -1036,12 +1071,15 @@ def _serve_lesson_audio_file(lesson: dict, key_str: str, audio_path: str, lock: 
             if not ok or not os.path.exists(audio_path):
                 return jsonify({"error": "Audio synthesis is temporarily unavailable."}), 503
 
+    # Keep HTTP Range (206 Partial Content) enabled for mobile/desktop <audio> playback without ever returning 304
+    request.environ.pop("HTTP_IF_MODIFIED_SINCE", None)
+    request.environ.pop("HTTP_IF_NONE_MATCH", None)
     response = send_file(
         audio_path,
         mimetype="audio/mpeg",
         as_attachment=download_flag,
         download_name=AUDIO_DOWNLOAD_NAMES[key_str],
-        conditional=False,
+        conditional=True,
         max_age=0,
     )
     return _no_cache(response)
@@ -1120,22 +1158,15 @@ def _practice_cache_paths(practice_json_path: str) -> str:
     return f"{os.path.splitext(practice_json_path)[0]}.mp3"
 
 def _get_or_build_practice_mp3(practice_data: dict, practice_json_path: str) -> bytes:
-    """Synthesize or serve cached Practice Questions MP3 bytes thread-safely."""
+    """Synthesize or serve cached Practice Questions MP3 bytes across workers via disk hash."""
     spoken_text = _format_practice_speech(practice_data)
-    text_hash = hashlib.sha256(spoken_text.encode("utf-8")).hexdigest()
     mp3_path = _practice_cache_paths(practice_json_path)
 
     with _PRACTICE_MP3_LOCK:
-        is_cached = (
-            _PRACTICE_MP3_HASHES.get(mp3_path) == text_hash
-            and os.path.exists(mp3_path)
-            and os.path.getsize(mp3_path) > 0
-        )
-        if not is_cached:
+        if not _is_audio_current(mp3_path, spoken_text):
             ok = _atomic_synthesize(spoken_text, mp3_path)
             if not ok or not os.path.exists(mp3_path):
                 return b""
-            _PRACTICE_MP3_HASHES[mp3_path] = text_hash
 
         with open(mp3_path, "rb") as f:
             return f.read()

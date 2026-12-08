@@ -7,6 +7,8 @@ import os
 import re
 import json
 import time
+import hmac
+import hashlib
 import base64
 import secrets
 import sqlite3
@@ -19,7 +21,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 
 
 def get_or_create_secret_key(data_root: str) -> str:
-    """Return a stable Flask secret key shared across workers on the same host."""
+    """Return a stable Flask secret key shared across all Gunicorn workers."""
     env_secret = (os.environ.get("FLASK_SECRET_KEY") or os.environ.get("SECRET_KEY") or "").strip()
     if env_secret:
         return env_secret
@@ -35,13 +37,33 @@ def get_or_create_secret_key(data_root: str) -> str:
         except Exception:
             pass
 
-    generated = secrets.token_hex(32)
+    # Prefer deterministic key across restarts/workers when cloud env vars exist
+    seed = (os.environ.get("RENDER_SERVICE_ID") or "") + "|" + (os.environ.get("GEMINI_API_KEY") or "")
+    candidate = (
+        hmac.new(b"sight-one-session-key", seed.encode("utf-8"), hashlib.sha256).hexdigest()
+        if seed != "|"
+        else secrets.token_hex(32)
+    )
+
     try:
-        with open(key_path, "w", encoding="utf-8") as f:
-            f.write(generated)
+        # Atomic exclusive create so two booting workers never overwrite each other
+        fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(fd, candidate.encode("utf-8"))
+        finally:
+            os.close(fd)
+        return candidate
+    except FileExistsError:
+        try:
+            with open(key_path, "r", encoding="utf-8") as f:
+                val = f.read().strip()
+                if val:
+                    return val
+        except Exception:
+            pass
     except Exception:
         pass
-    return generated
+    return candidate
 
 
 def _upstash_config():
@@ -62,9 +84,9 @@ class UserStore:
 
     @contextmanager
     def _connect(self):
-        conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=10.0)
+        conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=15.0)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA busy_timeout=15000;")
         conn.execute("PRAGMA foreign_keys=ON;")
         try:
             yield conn
@@ -78,6 +100,7 @@ class UserStore:
     def _init_db(self):
         with self._lock:
             with self._connect() as conn:
+                conn.execute("PRAGMA journal_mode=WAL;")
                 conn.executescript(
                     """
                     CREATE TABLE IF NOT EXISTS users (
@@ -150,6 +173,8 @@ class UserStore:
         def _worker():
             try:
                 with self._lock:
+                    with self._connect() as conn:
+                        conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
                     with open(self.db_path, "rb") as f:
                         b64_data = base64.b64encode(f.read()).decode("ascii")
                 req = urllib.request.Request(
@@ -190,13 +215,14 @@ class UserStore:
         email: str = "",
         role: str = "Student",
     ) -> Dict[str, Any]:
-        clean_user = re.sub(r"[^a-zA-Z0-9_.-]", "", (username or "").strip().lower())
+        raw_user = (username or "").strip().lower()
+        if not re.fullmatch(r"[a-z0-9_.-]{3,32}", raw_user):
+            raise ValueError("Username must be 3-32 characters (letters, numbers, dot, underscore, or hyphen — no spaces).")
+        clean_user = raw_user
         clean_email = (email or "").strip().lower() or None
         clean_name = (full_name or clean_user).strip()
         clean_role = role.strip() if role and role.strip() in ("Student", "Teacher") else "Student"
 
-        if len(clean_user) < 3:
-            raise ValueError("Username must be at least 3 letters or numbers.")
         if not password or len(password) < 4:
             raise ValueError("Password must be at least 4 characters.")
 

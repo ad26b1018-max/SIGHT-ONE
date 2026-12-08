@@ -1,8 +1,6 @@
-const CACHE_NAME = "sight-one-pwa-v4";
+const CACHE_NAME = "sight-one-pwa-v6";
 const STATIC_ASSETS = [
   "/manifest.json",
-  "/static/style.css",
-  "/static/app.js",
   "/static/icons/icon-192.png",
   "/static/icons/icon-512.png"
 ];
@@ -49,9 +47,9 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Network-first only for static shell assets so devices always get the latest app code & live server data
+  // Network-first only for static shell assets (never serve stale JS/CSS across deploys)
   event.respondWith(
-    fetch(req)
+    fetch(req, { cache: "no-cache" })
       .then((res) => {
         if (res && res.status === 200 && url.origin === self.location.origin) {
           const clone = res.clone();

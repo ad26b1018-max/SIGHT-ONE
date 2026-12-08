@@ -20,6 +20,7 @@ ENV_FILE_PATH = os.path.join(BASE_DIR, ".env")
 ENV_EXAMPLE_PATH = os.path.join(BASE_DIR, ".env.example")
 
 ACTIVE_MODEL_CHAIN = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+EMERGENCY_FALLBACK_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
 _CLIENT_CACHE: Dict[str, Any] = {}
 
 # Load root .env if present
@@ -169,8 +170,11 @@ def analyze_multimodal_lecture(
     model_chain = [model_name] + [m for m in fallback_models if m != model_name]
 
     model_errors: List[str] = []
-    for model_idx, active_model in enumerate(model_chain):
-        msg = f"Attempting synthesis with model: '{active_model}' (priority #{model_idx+1}/{len(model_chain)})..."
+    idx = 0
+    emergency_appended = False
+    while idx < len(model_chain):
+        active_model = model_chain[idx]
+        msg = f"Attempting synthesis with model: '{active_model}' (priority #{idx+1}/{len(model_chain)})..."
         print(f"[Gemini Client] {msg}")
         if status_callback:
             status_callback(msg)
@@ -205,26 +209,33 @@ def analyze_multimodal_lecture(
 
                 is_server_heavy = any(k in err_lower for k in [
                     "503", "429", "overloaded", "unavailable", "heavy", "quota",
-                    "resource_exhausted", "deadline", "busy", "timeout", "internal", "500", "504"
+                    "resource_exhausted", "deadline", "busy", "timeout", "internal", "500", "504",
+                    "404", "not found"
                 ])
                 warn_msg = f"Model '{active_model}' attempt {attempt}/{max_retries} failed: {err_str}"
                 print(f"[Gemini API Attempt {attempt}/{max_retries} with {active_model} Failed]: {err_str}")
                 if status_callback:
                     status_callback(warn_msg)
 
-                if is_server_heavy and attempt < max_retries:
-                    wait_secs = 1.5 * attempt
-                    wait_msg = f"Server busy on '{active_model}'. Retrying attempt {attempt+1}/{max_retries} in {wait_secs} seconds..."
+                if is_server_heavy and not emergency_appended:
+                    for extra_m in EMERGENCY_FALLBACK_MODELS:
+                        if extra_m not in model_chain:
+                            model_chain.append(extra_m)
+                    emergency_appended = True
+
+                if is_server_heavy and attempt < max_retries and not ("404" in err_lower or "not found" in err_lower):
+                    wait_secs = 1.2 * attempt
+                    wait_msg = f"Server busy on '{active_model}'. Retrying attempt {attempt+1}/{max_retries} in {wait_secs:.1f} seconds..."
                     print(f"[Retry] {wait_msg}")
                     if status_callback:
                         status_callback(wait_msg)
                     time.sleep(wait_secs)
-                elif not is_server_heavy:
+                elif not is_server_heavy or ("404" in err_lower or "not found" in err_lower):
                     break
 
-        next_model_idx = model_idx + 1
-        if next_model_idx < len(model_chain):
-            switch_msg = f"Model '{active_model}' failed. Failing over to '{model_chain[next_model_idx]}'..."
+        idx += 1
+        if idx < len(model_chain):
+            switch_msg = f"Model '{active_model}' failed. Failing over to '{model_chain[idx]}'..."
             print(f"[Gemini Client] {switch_msg}")
             if status_callback:
                 status_callback(switch_msg)

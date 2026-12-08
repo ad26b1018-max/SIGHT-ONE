@@ -5,13 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Sign In — Sight One</title>
   <link rel="manifest" href="/manifest.json" />
-  <meta name="theme-color" content="#6c4ef6" />
+  <meta name="theme-color" content="#1E3A5F" />
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png" />
 
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css" />
+  <link rel="stylesheet" href="/static/style.css?v={{ asset_version or '20261208b' }}" />
 </head>
 <body class="auth-body">
   <div class="auth-shell">
@@ -71,7 +71,7 @@
             <input id="loginPassword" name="password" type="password" autocomplete="current-password" required placeholder="Enter your password" />
           </div>
 
-          <button class="btn btn-violet btn-full" type="submit">Sign In to Sight One</button>
+          <button class="btn btn-primary" type="submit">Sign In to Sight One</button>
         </form>
 
         <!-- Create Account Form -->
@@ -86,8 +86,8 @@
 
           <div class="auth-form-grid">
             <div class="form-group">
-              <label for="regUsername">Username</label>
-              <input id="regUsername" name="username" type="text" autocomplete="username" required minlength="3" placeholder="ananya" />
+              <label for="regUsername">Username (no spaces)</label>
+              <input id="regUsername" name="username" type="text" autocomplete="username" required minlength="3" maxlength="32" pattern="[a-zA-Z0-9_.-]{3,32}" title="3-32 characters using letters, numbers, dot, underscore, or hyphen (no spaces)" placeholder="ananya01" />
             </div>
             <div class="form-group">
               <label for="regRole">Role</label>
@@ -108,7 +108,7 @@
             <input id="regPassword" name="password" type="password" autocomplete="new-password" required minlength="4" placeholder="Create a password" />
           </div>
 
-          <button class="btn btn-violet btn-full" type="submit">Create Account &amp; Open Studio</button>
+          <button class="btn btn-primary" type="submit">Create Account &amp; Open Studio</button>
         </form>
 
         <div class="auth-footer-links">
@@ -138,6 +138,16 @@
 
       tabLogin?.addEventListener("click", () => show("login"));
       tabReg?.addEventListener("click", () => show("register"));
+
+      [loginForm, regForm].forEach((form) => {
+        form?.addEventListener("submit", () => {
+          const btn = form.querySelector('button[type="submit"]');
+          if (btn) {
+            btn.disabled = true;
+            btn.textContent = form === regForm ? "Creating Account..." : "Signing In...";
+          }
+        });
+      });
     })();
   </script>
 </body>

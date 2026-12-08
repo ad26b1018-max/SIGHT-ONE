@@ -65,6 +65,10 @@
   const teacherSection = document.getElementById("teacherSection");
   const studentSection = document.getElementById("studentSection");
 
+  function isMobileViewport() {
+    return window.innerWidth <= 900;
+  }
+
   function setMobileSection(which) {
     if (!teacherSection || !studentSection) return;
     if (which === "student") {
@@ -542,7 +546,7 @@
         `<strong>${destLabel}</strong><br/>` +
         `Topic: <em>${escapeHtml(data.lesson_data?.lesson_title || "Class Lecture")}</em>`;
 
-      if (window.innerWidth <= 900) setMobileSection("student");
+      if (isMobileViewport()) setMobileSection("student");
       activateTab("3");
     } catch (err) {
       playEarcon("error");
@@ -758,21 +762,21 @@
       return;
     }
     if (cmd.includes("listen file") || cmd.includes("play audio") || cmd.includes("play explanation") || cmd.includes("full explanation")) {
-      if (window.innerWidth <= 900) setMobileSection("student");
+      if (isMobileViewport()) setMobileSection("student");
       activateTab("1");
       const a1 = document.getElementById("audioPlayer1");
       if (a1) { a1.play().catch(() => {}); speak("Playing full lecture explanation"); }
       return;
     }
     if (cmd.includes("read summary") || cmd.includes("play summary") || cmd.includes("summary")) {
-      if (window.innerWidth <= 900) setMobileSection("student");
+      if (isMobileViewport()) setMobileSection("student");
       activateTab("3");
       const a3 = document.getElementById("audioPlayer3");
       if (a3) { a3.play().catch(() => {}); speak("Playing lecture summary"); }
       return;
     }
     if (cmd.includes("explain diagram") || cmd.includes("diagram") || cmd.includes("shape") || cmd.includes("graph") || cmd.includes("image")) {
-      if (window.innerWidth <= 900) setMobileSection("student");
+      if (isMobileViewport()) setMobileSection("student");
       activateTab("2");
       const a2 = document.getElementById("audioPlayer2");
       if (a2) { a2.play().catch(() => {}); speak("Playing diagrams and shapes explanation"); }
@@ -790,7 +794,7 @@
       cmd.includes("question mp3") ||
       cmd.includes("practice mp3")
     ) {
-      if (window.innerWidth <= 900) setMobileSection("student");
+      if (isMobileViewport()) setMobileSection("student");
       if (currentPracticeData && Array.isArray(currentPracticeData.questions) && currentPracticeData.questions.length > 0) {
         downloadPracticeMp3Btn?.click();
       } else {
@@ -799,7 +803,7 @@
       return;
     }
     if (cmd.includes("download practice") || cmd.includes("practice pdf") || cmd.includes("download worksheet")) {
-      if (window.innerWidth <= 900) setMobileSection("student");
+      if (isMobileViewport()) setMobileSection("student");
       if (currentPracticeData && Array.isArray(currentPracticeData.questions) && currentPracticeData.questions.length > 0) {
         downloadPracticePdfBtn?.click();
       } else {
@@ -808,7 +812,7 @@
       return;
     }
     if (cmd.includes("download complete") || cmd.includes("download all") || cmd.includes("complete pdf") || cmd.includes("lecture pack")) {
-      if (window.innerWidth <= 900) setMobileSection("student");
+      if (isMobileViewport()) setMobileSection("student");
       document.getElementById("dlPdfAll")?.click();
       playEarcon("snap");
       speak("Downloading complete lecture PDF");
@@ -870,13 +874,13 @@
       /^(read|say).*(1|2|3|4|5|one|two|three|four|five|first|second|third|fourth|fifth).*question/.test(cmd) ||
       /^(read|say)\s+question\s*(1|2|3|4|5|one|two|three|four|five)/.test(cmd)
     ) {
-      if (window.innerWidth <= 900) setMobileSection("student");
+      if (isMobileViewport()) setMobileSection("student");
       speakPracticeSelection(cmd);
       return;
     }
 
     if (cmd.includes("practice") || cmd.includes("generate questions") || cmd.includes("generate 5")) {
-      if (window.innerWidth <= 900) setMobileSection("student");
+      if (isMobileViewport()) setMobileSection("student");
       document.getElementById("generatePracticeBtn")?.click();
       return;
     }
@@ -886,7 +890,7 @@
       cmd.includes("latest lecture") ||
       cmd.includes("check update")
     ) {
-      if (window.innerWidth <= 900) setMobileSection("student");
+      if (isMobileViewport()) setMobileSection("student");
       syncLatestLesson(true);
       return;
     }
@@ -900,6 +904,8 @@
       speak("Sight One is listening. Say start recording, capture board, stop recording, or read summary.");
     }
   }
+
+  let consecutiveVoiceErrors = 0;
 
   function startVoiceRecognition(silentIfBlocked) {
     if (!SpeechRecognition) {
@@ -926,6 +932,7 @@
       };
 
       rec.onresult = (event) => {
+        consecutiveVoiceErrors = 0;
         const last = event.results[event.results.length - 1];
         if (last && last.isFinal) {
           handleVoicePhrase(last[0].transcript);
@@ -945,16 +952,25 @@
             speak("Please allow microphone permission in your browser.");
           }
           syncVoiceUI();
+        } else if (err === "aborted" || err === "audio-capture" || err === "network") {
+          consecutiveVoiceErrors += 1;
         }
       };
 
       rec.onend = () => {
         voiceListening = false;
-        if (!voiceUserPaused && !voiceWaitingGesture) {
-          setTimeout(() => startVoiceRecognition(true), 300);
-        } else {
+        if (voiceUserPaused || voiceWaitingGesture) {
           syncVoiceUI();
+          return;
         }
+        // Prevent tight infinite restart loops on Android/iOS when mic focus is busy
+        if (consecutiveVoiceErrors >= 3) {
+          voiceWaitingGesture = true;
+          syncVoiceUI();
+          if (voiceBadge) voiceBadge.textContent = "Voice Paused (Tap Enable Voice)";
+          return;
+        }
+        setTimeout(() => startVoiceRecognition(true), 1200);
       };
 
       recognition = rec;
@@ -976,6 +992,7 @@
   }
 
   toggleVoiceBtn?.addEventListener("click", () => {
+    consecutiveVoiceErrors = 0;
     if (voiceListening) pauseVoiceRecognition();
     else startVoiceRecognition(false);
   });
@@ -1039,6 +1056,10 @@
 
   document.querySelectorAll("audio").forEach((el) => {
     el.addEventListener("play", () => {
+      isSpeakingFeedback = false;
+      if ("speechSynthesis" in window) {
+        try { window.speechSynthesis.cancel(); } catch (e) {}
+      }
       el.playbackRate = currentPlaybackRate;
       document.querySelectorAll("audio").forEach((other) => {
         if (other !== el && !other.paused) {
@@ -1047,7 +1068,9 @@
       });
     });
     el.addEventListener("error", () => {
-      updateSyncStatusText("Audio is preparing or unavailable — tap Sync Latest or Play again in a moment.");
+      if (el.getAttribute("src")) {
+        updateSyncStatusText("Audio is preparing or temporarily busy — tap Play again in a moment.");
+      }
     });
   });
 
@@ -1261,7 +1284,9 @@
   });
   window.addEventListener("focus", () => syncLatestLesson(false));
   setTimeout(() => syncLatestLesson(false), 600);
-  setInterval(() => syncLatestLesson(false), 15000);
+  setInterval(() => {
+    if (document.visibilityState === "visible") syncLatestLesson(false);
+  }, 30000);
 
   // =========================================================================
   // 8. AI PRACTICE QUESTIONS SECTION (STUDENT VIEW)
@@ -1545,7 +1570,7 @@
         ? "Saved privately to your personal library."
         : "Published live to Sight One &amp; Phone IVR.";
       statusAlert.innerHTML = `<strong>${destLabel}</strong> Topic: <em>${escapeHtml(data.lesson_data?.lesson_title || "Updated Lecture")}</em>`;
-      if (window.innerWidth <= 900) setMobileSection("student");
+      if (isMobileViewport()) setMobileSection("student");
       activateTab("3");
     } catch (err) {
       playEarcon("error");
@@ -1647,7 +1672,7 @@
                 <h3 class="lecture-card-title">${escapeHtml(item.lesson_title || "Classroom Lecture")}</h3>
                 <p class="lecture-card-summary">${escapeHtml(item.two_sentence_summary || "Click Open to review explanation, audio, or PDF.")}</p>
                 <div class="lecture-card-actions">
-                  <button class="btn btn-violet btn-xs open-saved-btn" type="button" data-lecture-id="${item.id}">Open</button>
+                  <button class="btn btn-accent btn-xs open-saved-btn" type="button" data-lecture-id="${item.id}">Open</button>
                   <a class="btn btn-secondary btn-xs" href="/api/my-lectures/${item.id}/audio/3?download=1" style="text-decoration: none;">MP3</a>
                   <a class="btn btn-secondary btn-xs" href="/api/my-lectures/${item.id}/pdf/all" style="text-decoration: none;">PDF</a>
                   <button class="btn btn-secondary btn-xs delete-saved-btn" type="button" data-lecture-id="${item.id}">Delete</button>
@@ -1707,7 +1732,7 @@
       });
 
       if (announce) {
-        if (window.innerWidth <= 960) setMobileSection("student");
+        if (isMobileViewport()) setMobileSection("student");
         document.getElementById("studentSection")?.scrollIntoView({ behavior: "smooth", block: "start" });
         speak(`Opened ${rec.lesson_title || "saved lecture"}`);
       }
