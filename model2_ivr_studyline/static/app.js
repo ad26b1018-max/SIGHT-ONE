@@ -45,8 +45,8 @@
   function updateContrastLabel() {
     if (!contrastBtn) return;
     contrastBtn.textContent = document.body.classList.contains("high-contrast")
-      ? "🎨 Navy & Gold Theme"
-      : "♿ High Contrast";
+      ? "Standard Theme"
+      : "High Contrast";
   }
   updateContrastLabel();
 
@@ -214,7 +214,7 @@
 
   function renderCapturedGallery() {
     if (!capturedGallerySection || !capturedThumbs || !capturedCountLabel) return;
-    capturedCountLabel.textContent = `🖼️ Captured Board Snapshots (${capturedSnapshots.length})`;
+    capturedCountLabel.textContent = `Captured Board Snapshots (${capturedSnapshots.length})`;
     if (capturedSnapshots.length === 0) {
       capturedGallerySection.classList.add("hidden");
       capturedThumbs.innerHTML = "";
@@ -270,7 +270,7 @@
     } else {
       liveVideo?.classList.remove("active");
       if (camPlaceholder) {
-        camPlaceholder.textContent = "🎙️ Microphone active (Audio-only mode — camera not available)";
+        camPlaceholder.textContent = "Microphone active (Audio-only mode — camera not available)";
         camPlaceholder.classList.remove("hidden");
       }
     }
@@ -456,7 +456,7 @@
       recStartTime = Date.now();
 
       if (recBanner) recBanner.className = "rec-banner rec-active";
-      if (recStatusText) recStatusText.textContent = "🔴 RECORDING LIVE — Speak & show board";
+      if (recStatusText) recStatusText.textContent = "Recording Live — Speak and show board";
       startLiveBtn.disabled = true;
       snapBoardBtn.disabled = false;
       stopLiveBtn.disabled = false;
@@ -469,7 +469,7 @@
     } catch (err) {
       playEarcon("error");
       statusAlert.className = "alert alert-error";
-      statusAlert.textContent = `❌ Could not start live studio: ${err.message}`;
+      statusAlert.textContent = `Could not start live studio: ${err.message}`;
       statusAlert.classList.remove("hidden");
       speak("Could not start recording. Please allow microphone and camera access.");
     }
@@ -490,7 +490,7 @@
   async function uploadPayloadToServer(audioBlob, snapsArray, extName, mimeType) {
     isUploading = true;
     statusAlert.className = "alert alert-info";
-    statusAlert.textContent = "🤖 Processing lecture with Gemini AI & updating Student View + Exotel IVR...";
+    statusAlert.textContent = "Processing lecture and updating Student View & IVR line...";
     statusAlert.classList.remove("hidden");
     liveRetryBox?.classList.add("hidden");
 
@@ -523,8 +523,8 @@
 
       statusAlert.className = "alert alert-success";
       statusAlert.innerHTML =
-        `✅ <strong>Lecture is now LIVE on Sight One &amp; Exotel!</strong><br/>` +
-        `Topic: <em>${escapeHtml(data.lesson_data?.lesson_title || "Class Lecture")}</em> — Keys 1, 2, 3 updated.`;
+        `<strong>Published live to Sight One &amp; Phone IVR.</strong><br/>` +
+        `Topic: <em>${escapeHtml(data.lesson_data?.lesson_title || "Class Lecture")}</em> — Keys 1, 2, and 3 updated.`;
 
       if (window.innerWidth <= 900) setMobileSection("student");
       activateTab("3");
@@ -532,7 +532,7 @@
       playEarcon("error");
       speak("Upload paused due to an error. Your recording is safely saved. Tap retry.");
       statusAlert.className = "alert alert-error";
-      statusAlert.textContent = `❌ Processing error: ${err.message}`;
+      statusAlert.textContent = `Processing error: ${err.message}`;
       liveRetryBox?.classList.remove("hidden");
     } finally {
       isUploading = false;
@@ -554,7 +554,7 @@
     }
 
     if (recBanner) recBanner.className = "rec-banner rec-standby";
-    if (recStatusText) recStatusText.textContent = "⚪ PROCESSING — Sending to Sight One server...";
+    if (recStatusText) recStatusText.textContent = "Uploading — Sending to Sight One server...";
     startLiveBtn.disabled = false;
     snapBoardBtn.disabled = true;
     stopLiveBtn.disabled = true;
@@ -583,7 +583,7 @@
       mime: audioMime
     };
 
-    if (recStatusText) recStatusText.textContent = "⚪ STANDBY — Ready to capture class live";
+    if (recStatusText) recStatusText.textContent = "Standby — Ready to record";
     await uploadPayloadToServer(
       pendingLivePayload.audioBlob,
       pendingLivePayload.snapshots,
@@ -628,24 +628,24 @@
     if (!voiceBadge || !toggleVoiceBtn) return;
     if (voiceUserPaused) {
       voiceBadge.className = "voice-badge voice-standby";
-      voiceBadge.textContent = "⚪ Voice Paused (Tap to Resume)";
+      voiceBadge.textContent = "Voice Paused";
       toggleVoiceBtn.className = "btn btn-voice paused";
-      toggleVoiceBtn.textContent = "🎤 Resume Voice";
+      toggleVoiceBtn.textContent = "Resume Voice";
     } else if (voiceWaitingGesture) {
       voiceBadge.className = "voice-badge voice-standby";
-      voiceBadge.textContent = "👆 Tap Anywhere Once to Enable Voice";
+      voiceBadge.textContent = "Tap anywhere once to enable voice";
       toggleVoiceBtn.className = "btn btn-voice paused";
-      toggleVoiceBtn.textContent = "🎤 Enable Voice";
+      toggleVoiceBtn.textContent = "Enable Voice";
     } else if (voiceListening) {
       voiceBadge.className = "voice-badge voice-listening";
       voiceBadge.textContent = requireWakeWord
-        ? '🟢 Listening (Say "Sight One...")'
-        : '🟢 Always Listening (Ready for Commands)';
+        ? 'Listening (Say "Sight One...")'
+        : "Always Listening";
       toggleVoiceBtn.className = "btn btn-voice";
-      toggleVoiceBtn.textContent = "🛑 Pause Voice";
+      toggleVoiceBtn.textContent = "Pause Voice";
     } else {
       voiceBadge.className = "voice-badge voice-standby";
-      voiceBadge.textContent = "⏳ Starting Voice...";
+      voiceBadge.textContent = "Starting voice...";
     }
   }
 
@@ -674,8 +674,8 @@
       const customInp = document.getElementById("practiceCustomInput");
       const dictateBtn = document.getElementById("dictatePracticeBtn");
       if (customInp) customInp.value = trimmed;
-      if (dictateBtn) dictateBtn.textContent = "🎤 Speak";
-      if (voiceBox) voiceBox.textContent = `📝 Practice Request Captured: "${trimmed}"`;
+      if (dictateBtn) dictateBtn.textContent = "Speak";
+      if (voiceBox) voiceBox.textContent = `Practice request captured: "${trimmed}"`;
       speak("Captured practice request. Tap generate or say generate practice questions.");
       return;
     }
@@ -685,7 +685,7 @@
     if (requireWakeWord && !hasWake) return;
 
     const cmd = hasWake ? lower.replace(WAKE_REGEX, " ").trim() : lower;
-    if (voiceBox) voiceBox.textContent = `🗣️ Heard: "${trimmed}"`;
+    if (voiceBox) voiceBox.textContent = `Heard: "${trimmed}"`;
 
     // Start recording / Start lecture
     if (
@@ -887,8 +887,8 @@
 
   function startVoiceRecognition(silentIfBlocked) {
     if (!SpeechRecognition) {
-      if (voiceBox) voiceBox.textContent = "ℹ️ Hands-free Web Speech works best in Chrome, Edge, or Android Chrome.";
-      if (voiceBadge) voiceBadge.textContent = "ℹ️ Voice API Unavailable";
+      if (voiceBox) voiceBox.textContent = "Hands-free voice commands require Chrome, Edge, or Android Chrome.";
+      if (voiceBadge) voiceBadge.textContent = "Voice API Unavailable";
       return;
     }
     if (voiceListening) {
@@ -1022,7 +1022,17 @@
   });
 
   document.querySelectorAll("audio").forEach((el) => {
-    el.addEventListener("play", () => { el.playbackRate = currentPlaybackRate; });
+    el.addEventListener("play", () => {
+      el.playbackRate = currentPlaybackRate;
+      document.querySelectorAll("audio").forEach((other) => {
+        if (other !== el && !other.paused) {
+          try { other.pause(); } catch (e) {}
+        }
+      });
+    });
+    el.addEventListener("error", () => {
+      updateSyncStatusText("Audio is preparing or unavailable — tap Sync Latest or Play again in a moment.");
+    });
   });
 
   document.querySelectorAll("[data-speak-target]").forEach((btn) => {
@@ -1133,14 +1143,20 @@
     }
 
     const ts = versionTs || Date.now();
+    const bust = `${ts}_${Date.now()}`;
     currentLessonVersion = ts;
     if (studentSection) studentSection.dataset.version = String(ts);
-    const audio1 = document.getElementById("audioPlayer1");
-    const audio2 = document.getElementById("audioPlayer2");
-    const audio3 = document.getElementById("audioPlayer3");
-    if (audio1) { audio1.src = `/audio/1?v=${ts}`; audio1.load(); }
-    if (audio2) { audio2.src = `/audio/2?v=${ts}`; audio2.load(); }
-    if (audio3) { audio3.src = `/audio/3?v=${ts}`; audio3.load(); }
+    [
+      [document.getElementById("audioPlayer1"), `/audio/1?v=${bust}`],
+      [document.getElementById("audioPlayer2"), `/audio/2?v=${bust}`],
+      [document.getElementById("audioPlayer3"), `/audio/3?v=${bust}`]
+    ].forEach(([el, nextSrc]) => {
+      if (!el) return;
+      try { el.pause(); } catch (e) {}
+      try { el.currentTime = 0; } catch (e) {}
+      el.src = nextSrc;
+      el.load();
+    });
 
     // Update AI Audio & PDF download links with fresh version query
     const dlMap = {
@@ -1163,7 +1179,7 @@
     if (isRecording || isUploading) return;
     if (manual && syncLatestBtn) {
       syncLatestBtn.disabled = true;
-      syncLatestBtn.textContent = "⏳ Syncing...";
+      syncLatestBtn.textContent = "Syncing...";
     }
     try {
       const res = await fetch(`/api/sync?t=${Date.now()}`, { cache: "no-store" });
@@ -1192,7 +1208,7 @@
     } finally {
       if (manual && syncLatestBtn) {
         syncLatestBtn.disabled = false;
-        syncLatestBtn.textContent = "🔄 Sync Latest";
+        syncLatestBtn.textContent = "Sync Latest";
       }
     }
   }
@@ -1278,7 +1294,7 @@
       return;
     }
     isDictatingPractice = true;
-    dictatePracticeBtn.textContent = "👂 Listening...";
+    dictatePracticeBtn.textContent = "Listening...";
     if (!voiceListening) startVoiceRecognition(false);
     speak("Speak your practice question request now");
   });
@@ -1307,18 +1323,18 @@
           <div class="practice-card">
             <div class="practice-card-head">
               <h4 class="practice-card-title">Question ${qNum} (${escapeHtml(qType)})</h4>
-              <button class="btn btn-secondary practice-speak-btn" type="button" data-q-index="${idx}" style="min-height: 36px; padding: 6px 12px; font-size: 0.85rem;">
-                🔊 Read Question &amp; Answer Aloud
+              <button class="btn btn-secondary btn-sm practice-speak-btn" type="button" data-q-index="${idx}">
+                Read Question &amp; Answer Aloud
               </button>
             </div>
             <div>${escapeHtml(q.question || "")}</div>
             ${options}
             <details class="practice-toggle">
-              <summary>💡 Show / Hide Hint</summary>
+              <summary>Show / Hide Hint</summary>
               <p>${escapeHtml(hint)}</p>
             </details>
             <details class="practice-toggle">
-              <summary>✅ Show / Hide Answer (Step-by-Step)</summary>
+              <summary>Show / Hide Answer (Step-by-Step)</summary>
               <p>${escapeHtml(ans)}</p>
             </details>
           </div>
@@ -1347,9 +1363,9 @@
     const modelChoice = document.getElementById("modelSelectInput")?.value || "gemini-3.5-flash-lite";
 
     generatePracticeBtn.disabled = true;
-    generatePracticeBtn.textContent = "⏳ Generating 5 Practice Questions...";
+    generatePracticeBtn.textContent = "Generating 5 Questions...";
     practiceStatusAlert.className = "alert alert-info";
-    practiceStatusAlert.textContent = "🤖 Generating 5 accessible practice questions with hints & solutions...";
+    practiceStatusAlert.textContent = "Generating 5 practice questions with hints and solutions...";
     practiceStatusAlert.classList.remove("hidden");
     speak("Generating 5 practice questions, please wait");
 
@@ -1374,15 +1390,15 @@
       playEarcon("success");
       speak("5 practice questions are ready");
       practiceStatusAlert.className = "alert alert-success";
-      practiceStatusAlert.textContent = `✅ Generated 5 ${escapeHtml(difficulty)} (${escapeHtml(questionType)}) practice questions!`;
+      practiceStatusAlert.textContent = `Generated 5 ${escapeHtml(difficulty)} (${escapeHtml(questionType)}) practice questions.`;
     } catch (err) {
       playEarcon("error");
       practiceStatusAlert.className = "alert alert-error";
-      practiceStatusAlert.textContent = `❌ Practice generation failed: ${err.message}`;
+      practiceStatusAlert.textContent = `Practice generation failed: ${err.message}`;
       speak("Practice generation failed. Please try again.");
     } finally {
       generatePracticeBtn.disabled = false;
-      generatePracticeBtn.textContent = "✨ Generate 5 Practice Questions";
+      generatePracticeBtn.textContent = "Generate 5 Practice Questions";
     }
   });
 
@@ -1412,7 +1428,7 @@
       speak(spokenDoneMsg);
     } catch (err) {
       practiceStatusAlert.className = "alert alert-error";
-      practiceStatusAlert.textContent = `❌ Download error: ${err.message}`;
+      practiceStatusAlert.textContent = `Download error: ${err.message}`;
       practiceStatusAlert.classList.remove("hidden");
     } finally {
       if (btn) btn.disabled = false;
@@ -1450,15 +1466,15 @@
 
     if (!imgCount && !audFile && !notesText) {
       statusAlert.className = "alert alert-error";
-      statusAlert.textContent = "⚠️ Please upload a board photo, audio file, or paste lecture notes first.";
+      statusAlert.textContent = "Please upload a board photo, audio file, or paste lecture notes first.";
       statusAlert.classList.remove("hidden");
       return;
     }
 
     submitBtn.disabled = true;
-    submitBtn.textContent = "⏳ Processing Manual Files...";
+    submitBtn.textContent = "Processing Manual Files...";
     statusAlert.className = "alert alert-info";
-    statusAlert.textContent = "🤖 Processing uploaded content with Gemini AI...";
+    statusAlert.textContent = "Processing uploaded files and notes...";
     statusAlert.classList.remove("hidden");
 
     isUploading = true;
@@ -1472,17 +1488,17 @@
       playEarcon("success");
       speak("Lecture is now live on Sight One");
       statusAlert.className = "alert alert-success";
-      statusAlert.innerHTML = `✅ <strong>Lecture is now LIVE on Sight One &amp; Exotel!</strong> Topic: <em>${escapeHtml(data.lesson_data?.lesson_title || "Updated Lecture")}</em>`;
+      statusAlert.innerHTML = `<strong>Published live to Sight One &amp; Phone IVR.</strong> Topic: <em>${escapeHtml(data.lesson_data?.lesson_title || "Updated Lecture")}</em>`;
       if (window.innerWidth <= 900) setMobileSection("student");
       activateTab("3");
     } catch (err) {
       playEarcon("error");
       statusAlert.className = "alert alert-error";
-      statusAlert.textContent = `❌ Manual upload failed: ${err.message}`;
+      statusAlert.textContent = `Manual upload failed: ${err.message}`;
     } finally {
       isUploading = false;
       submitBtn.disabled = false;
-      submitBtn.textContent = "🚀 Process & Publish Manual Files";
+      submitBtn.textContent = "Process & Publish Manual Files";
     }
   });
 })();

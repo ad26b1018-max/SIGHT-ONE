@@ -67,7 +67,7 @@ def synthesize_speech(text: str, output_path: str, voice: str = DEFAULT_VOICE, r
             tld = "co.in" if "en-IN" in voice else "com"
             tts = gTTS(text=text, lang=lang, tld=tld, slow=False)
             tts.save(output_path)
-            return True
+            return os.path.exists(output_path) and os.path.getsize(output_path) > 0
         except Exception as e2:
             print(f"[gTTS Fallback Error] {e2}")
             return False

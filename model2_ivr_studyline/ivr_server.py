@@ -206,8 +206,41 @@ def _cloud_load_lesson():
         print(f"[Cloud Sync Warning] Load failed: {e}")
     return None
 
+def _audio_hash_path(audio_path: str) -> str:
+    return f"{audio_path}.sha256"
+
+def _text_sha256(text: str) -> str:
+    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
+
+def _is_audio_current(audio_path: str, expected_text: str) -> bool:
+    """Return True only when audio_path exists, is non-empty, and matches expected_text hash."""
+    if not os.path.exists(audio_path) or os.path.getsize(audio_path) == 0:
+        return False
+    hash_path = _audio_hash_path(audio_path)
+    if not os.path.exists(hash_path):
+        return False
+    try:
+        with open(hash_path, "r", encoding="utf-8") as f:
+            return f.read().strip() == _text_sha256(expected_text)
+    except Exception:
+        return False
+
+def _invalidate_ivr_audio_cache(ivr_dir: str = None):
+    """Remove stale Dialpad MP3s and hashes whenever the active lesson changes."""
+    target_dir = ivr_dir or IVR_DIR
+    for key_id, filename in AUDIO_KEY_FILES.items():
+        lock = _AUDIO_KEY_LOCKS[key_id]
+        with lock:
+            mp3_path = os.path.join(target_dir, filename)
+            for p in (mp3_path, _audio_hash_path(mp3_path)):
+                if os.path.exists(p):
+                    try:
+                        os.remove(p)
+                    except Exception:
+                        pass
+
 def _save_lesson_atomically(lesson_data: dict):
-    """Write lesson_data.json atomically and sync to optional cloud persistence."""
+    """Write lesson_data.json atomically, invalidate stale MP3s, and sync to optional cloud persistence."""
     with _LESSON_LOCK:
         parent = os.path.dirname(os.path.abspath(LESSON_DATA_PATH))
         os.makedirs(parent, exist_ok=True)
@@ -215,10 +248,11 @@ def _save_lesson_atomically(lesson_data: dict):
         with open(tmp_json_path, "w", encoding="utf-8") as f:
             json.dump(lesson_data, f, indent=2, ensure_ascii=False)
         os.replace(tmp_json_path, LESSON_DATA_PATH)
+    _invalidate_ivr_audio_cache()
     _cloud_save_lesson(lesson_data)
 
 def _get_lesson_version() -> int:
-    """Return millisecond-precision timestamp version for cache-busting & cross-device sync."""
+    """Return content-sensitive timestamp/hash version for cache-busting & cross-device sync."""
     if os.path.exists(LESSON_DATA_PATH):
         return int(os.path.getmtime(LESSON_DATA_PATH) * 1000)
     return int(time.time() * 1000)
@@ -230,6 +264,7 @@ def load_current_lesson() -> dict:
         _CLOUD_LAST_CHECK = time.monotonic()
         cloud_lesson = _cloud_load_lesson()
         if cloud_lesson:
+            changed = False
             with _LESSON_LOCK:
                 existing = None
                 if os.path.exists(LESSON_DATA_PATH):
@@ -239,10 +274,13 @@ def load_current_lesson() -> dict:
                     except Exception:
                         existing = None
                 if existing != cloud_lesson:
+                    changed = True
                     tmp_json_path = f"{LESSON_DATA_PATH}.{os.getpid()}.{threading.get_ident()}.tmp"
                     with open(tmp_json_path, "w", encoding="utf-8") as f:
                         json.dump(cloud_lesson, f, indent=2, ensure_ascii=False)
                     os.replace(tmp_json_path, LESSON_DATA_PATH)
+            if changed:
+                _invalidate_ivr_audio_cache()
             return cloud_lesson
 
     target = LESSON_DATA_PATH if os.path.exists(LESSON_DATA_PATH) else (
@@ -345,25 +383,31 @@ def make_twiml_response(xml_content: str) -> Response:
     ))
 
 def _atomic_synthesize(text: str, out_path: str) -> bool:
-    """Synthesize MP3 to a temporary path then atomically replace out_path."""
+    """Synthesize MP3 to a temporary path then atomically replace out_path + content hash."""
     parent_dir = os.path.dirname(os.path.abspath(out_path))
     if not os.path.isdir(parent_dir):
         return False
     tmp_path = f"{out_path}.{os.getpid()}.{threading.get_ident()}.tmp.mp3"
+    hash_path = _audio_hash_path(out_path)
+    tmp_hash = f"{hash_path}.{os.getpid()}.{threading.get_ident()}.tmp"
     try:
         ok = synthesize_speech(text, tmp_path, voice=DEFAULT_VOICE, rate="+15%")
         if ok and os.path.exists(tmp_path) and os.path.getsize(tmp_path) > 0 and os.path.isdir(parent_dir):
             os.replace(tmp_path, out_path)
+            with open(tmp_hash, "w", encoding="utf-8") as hf:
+                hf.write(_text_sha256(text))
+            os.replace(tmp_hash, hash_path)
             return True
         return False
     except Exception:
         return False
     finally:
-        if os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except Exception:
-                pass
+        for leftover in (tmp_path, tmp_hash):
+            if os.path.exists(leftover):
+                try:
+                    os.remove(leftover)
+                except Exception:
+                    pass
 
 def _synthesize_single_key(key_id: str, text: str, ivr_dir: str) -> bool:
     """Thread-safe TTS generation for one Dialpad key."""
@@ -791,21 +835,18 @@ def serve_dialpad_audio(key_id: str):
     if not filename:
         return jsonify({"error": "Invalid audio key. Use 1, 2, or 3."}), 404
 
+    lesson = load_current_lesson()
+    formatter_map = {
+        "1": format_dialpad1_explanation,
+        "2": format_dialpad2_visuals,
+        "3": format_dialpad3_summary,
+    }
+    expected_text = formatter_map[key_str](lesson, include_nav_footer=False)
+
     audio_path = os.path.join(IVR_DIR, filename)
     with _AUDIO_KEY_LOCKS[key_str]:
-        needs_regen = (not os.path.exists(audio_path)) or (os.path.getsize(audio_path) == 0)
-        if not needs_regen and os.path.exists(LESSON_DATA_PATH):
-            if os.path.getmtime(LESSON_DATA_PATH) > os.path.getmtime(audio_path):
-                needs_regen = True
-
-        if needs_regen:
-            lesson = load_current_lesson()
-            text_map = {
-                "1": format_dialpad1_explanation(lesson, include_nav_footer=False),
-                "2": format_dialpad2_visuals(lesson, include_nav_footer=False),
-                "3": format_dialpad3_summary(lesson, include_nav_footer=False),
-            }
-            ok = _atomic_synthesize(text_map[key_str], audio_path)
+        if not _is_audio_current(audio_path, expected_text):
+            ok = _atomic_synthesize(expected_text, audio_path)
             if not ok or not os.path.exists(audio_path):
                 return jsonify({"error": "Audio synthesis is temporarily unavailable."}), 503
 
@@ -816,9 +857,10 @@ def serve_dialpad_audio(key_id: str):
         mimetype="audio/mpeg",
         as_attachment=download_flag,
         download_name=download_name,
+        conditional=False,
+        max_age=0,
     )
-    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
-    return response
+    return _no_cache(response)
 
 @app.route("/download/pdf/<key_id>", methods=["GET"])
 def download_lesson_pdf(key_id: str):
